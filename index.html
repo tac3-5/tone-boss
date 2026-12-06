@@ -1,0 +1,2978 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>声调魔王 · Tone Boss（Vosk + 智聆 SOE）</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<!--
+  重要：vosk-browser 是 **UMD**，不是 ES module。
+  用 <script type="module"> import 它会失败，必须先用经典 <script src> 加载，
+  然后在 src/app.js 里读全局 window.Vosk。
+  如果这个文件不存在，游戏不会崩 —— 会自动降级到 Web Speech 或手动输入。
+-->
+<script src="vendor/vosk.js" defer onerror="window.__VOSK_MISSING__=true"></script>
+
+<!--
+  开始页：进入游戏前的标题屏。
+  游戏循环（stage.start / drive / enterPhase）**不在页面加载时启动**，
+  而是等玩家点了「开始游戏」才启动 —— 否则弹幕会在标题屏后面自己跑。
+-->
+<div class="start-screen" id="startScreen" hidden>
+  <div class="start-inner">
+    <h1 class="start-title">声调魔王</h1>
+    <p class="start-sub">TONE BOSS · 念对声调，才能伤到它</p>
+    <!-- 两个黄色主按钮各自带一份二级菜单：点一下就在它**下方**展开，按钮本身留在原地
+         （用户 m10961）。菜单紧跟在按钮后面，顺序不能乱，否则展开的卡片会跑到另一块下面。 -->
+    <button type="button" class="start-primary" id="startBtn" aria-expanded="false" aria-controls="startModes">开始游戏</button>
+    <!-- 点「开始游戏」后展开两种模式（上下排列，用户 m04110/m04114） -->
+    <div class="start-modes" id="startModes" hidden>
+      <button type="button" class="mode-card" id="modeRandomBtn">
+        <span class="mode-name">随机模式</span>
+      </button>
+      <button type="button" class="mode-card" id="startGuidedBtn">
+        <span class="mode-name">定向模式</span>
+      </button>
+    </div>
+    <!-- 休闲玩法入口与「开始游戏」同级、同样是黄色；点开后是三种玩法（用户 m06712；m07969 加改名，m08246 定为「休闲玩法」） -->
+    <button type="button" class="start-primary" id="startOnlineEntryBtn" aria-expanded="false" aria-controls="onlineModes">休闲玩法</button>
+    <div class="start-modes" id="onlineModes" hidden>
+      <button type="button" class="mode-card" id="onlineCoopBtn">
+        <span class="mode-name">多人攻坚</span>
+      </button>
+      <button type="button" class="mode-card" id="onlineStoryBtn">
+        <span class="mode-name">情景对话</span>
+      </button>
+      <button type="button" class="mode-card" id="onlineMapBtn">
+        <span class="mode-name">地图辨析</span>
+      </button>
+      <p class="start-dev-hint" id="startDevHint" hidden></p>
+    </div>
+    <!-- 外观 / 错题本 / 设置：三个小按钮并排，窄屏自动换行 -->
+    <div class="start-foot">
+      <!-- 今日复习（m09078）：错题本按 Leitner 排期后，到期的词会在这里攒成一个入口 -->
+      <button type="button" class="start-secondary start-review" id="startReviewBtn" hidden>今日复习<span class="start-badge" id="startReviewBadge" hidden>0</span></button>
+      <button type="button" class="start-secondary" id="lookBtn">外观</button>
+      <button type="button" class="start-secondary" id="mistakesBtn">发音错题本<span class="start-badge" id="mistakesBadge" hidden>0</span></button>
+      <button type="button" class="start-secondary" id="startSettingsBtn">设置</button>
+    </div>
+  </div>
+
+  <!-- 开始页里的设置浮层：把侧栏的 #settingsForm 临时搬进来，关闭时搬回去。
+       这样不用维护第二套设置 UI，也不会出现两处设置不同步。 -->
+  <div class="overlay" id="startSettingsOverlay" hidden>
+    <div class="overlay-card start-settings-card" role="dialog" aria-modal="true" aria-labelledby="startSettingsTitle">
+      <h2 id="startSettingsTitle">设置</h2>
+      <div id="startSettingsBody"></div>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="startSettingsClose">返回</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 随机模式的难度选择：按 HSK 等级出题（用户 m04183） -->
+  <div class="overlay" id="difficultyOverlay" hidden>
+    <div class="overlay-card difficulty-card" role="dialog" aria-modal="true" aria-labelledby="difficultyTitle">
+      <div class="step">随机模式 · 第一步</div>
+      <h2 id="difficultyTitle">选择词汇难度</h2>
+      <p class="difficulty-desc">
+        词库是 HSK 2.0（六级，2012 大纲）。选了某一级，整局只会出现该级的词，
+        不会混进更高级的词汇。
+      </p>
+      <div class="difficulty-list" id="difficultyList"></div>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="difficultyBack">返回</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 外观：星星兑换造型（用户 m07068）。预览与台上的小人共用同一套 CSS 装饰 -->
+  <div class="overlay" id="lookOverlay" hidden>
+    <div class="overlay-card look-card" role="dialog" aria-modal="true" aria-labelledby="lookTitle">
+      <div class="step">用星星换外观</div>
+      <h2 id="lookTitle">外观</h2>
+      <p class="look-desc">情景对话整句念对攒 2 颗星，差一点攒 1 颗。换个造型，串门也有面子。</p>
+      <div class="look-balance">🌟 <b id="lookStars">0</b> 颗星</div>
+      <div class="look-grid" id="lookGrid"></div>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="lookClose">返回</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 发音错题本（用户 m08538）：各玩法里念错 / 点错的条目，按玩法分组。
+       前三个是词汇玩法（随机 / 定向 / 多人），后两个是句子和地图，轻量记录。 -->
+  <div class="overlay" id="mistakesOverlay" hidden>
+    <div class="overlay-card mistakes-card" role="dialog" aria-modal="true" aria-labelledby="mistakesTitle">
+      <h2 id="mistakesTitle">发音错题本</h2>
+      <!-- 复习排期（m09078）：到期多少、下次什么时候、一键开练 -->
+      <div class="mistake-review" id="mistakeReview" hidden>
+        <span class="mistake-review-text" id="mistakeReviewText"></span>
+        <button type="button" class="ghost" id="mistakeReviewStart">复习今天到期的</button>
+      </div>
+      <p class="mistake-focus" id="mistakeFocus" hidden></p>
+      <div class="mistake-toolbar">
+        <div class="mistake-tabs" id="mistakeTabs" role="tablist" aria-label="按玩法筛选"></div>
+        <label class="mistake-slow" title="把标准音放慢，声调轮廓更容易听出来">
+          <input type="checkbox" id="mistakeSlow" /><span>慢速</span>
+        </label>
+      </div>
+      <ol class="mistake-list" id="mistakeList"></ol>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="mistakesClear">清空这一组</button>
+        <button type="button" class="ghost" id="mistakesClose">返回</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 单人 / 联机选择（用户 m08001）：情景对话与地图辨析都能和朋友一起玩，
+       打开模式时先问一句「一个人还是和朋友一起」，不让玩家去翻菜单。 -->
+  <div class="overlay" id="playModeOverlay" hidden>
+    <div class="overlay-card playmode-card" role="dialog" aria-modal="true" aria-labelledby="playModeTitle">
+      <div class="step" id="playModeStep">先选怎么玩</div>
+      <h2 id="playModeTitle">一个人，还是和朋友一起？</h2>
+      <p class="playmode-sub" id="playModeSub">两个人也行，四个人也行 —— 联机要连同一个 WiFi。</p>
+      <div class="playmode-actions">
+        <button type="button" class="primary" id="playModeSolo">单人玩</button>
+        <button type="button" class="play-mode-ghost" id="playModeOnline">和朋友一起</button>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="playModeCancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 情景对话：独立画面（用户 m06825）。
+       刻意没有 Boss、判定区、大血条和题词框 —— 这模式练的是对话，不是打弹幕。
+       舞台上只有两个人（自己 + 对方，颜色区分）和一个可搜索的情景选择器。 -->
+  <div class="story-screen" id="storyScreen" hidden>
+    <div class="story-top">
+      <button type="button" class="ghost" id="storyBack">返回</button>
+      <div class="story-picker" id="storyPicker">
+        <input id="storySearch" type="search" placeholder="搜索情景：点单、问路、面试…" autocomplete="off"
+               role="combobox" aria-expanded="false" aria-controls="storyDropdown" aria-autocomplete="list" />
+        <button type="button" class="story-toggle" id="storyToggle" aria-label="展开情景列表">▾</button>
+        <div class="story-dropdown" id="storyDropdown" role="listbox" aria-label="日常情景" hidden></div>
+      </div>
+      <!-- 陪练伙伴（用户 m08726）：情景里的「对方」由小美或阿伟扮演，音色不同 -->
+      <div class="story-buddy" id="storyBuddy" role="group" aria-label="选择陪练伙伴">
+        <span class="story-buddy-label">陪练</span>
+        <button type="button" class="story-buddy-btn is-on" data-person="xiaomei">小美</button>
+        <button type="button" class="story-buddy-btn" data-person="awei">阿伟</button>
+      </div>
+    </div>
+    <div class="story-status">
+      <span class="story-scene" id="storySceneName">还没选情景</span>
+      <span class="story-net" id="storyNetBadge" hidden>联机中</span>
+      <span class="story-mic" id="storyMic">🎤 麦克风还没开</span>
+      <span class="story-stars" id="storyStars">🌟 0 颗</span>
+    </div>
+    <!-- 左边台词本、右边舞台：台词本吃掉原来那块空白，舞台不再孤零零居中 -->
+    <div class="story-main">
+    <aside class="story-script" id="storyScript" aria-label="本情景的台词">
+      <div class="story-script-head">
+        <span>台词本</span>
+        <span class="story-script-progress" id="storyScriptProgress">0 / 0</span>
+      </div>
+      <ol class="story-script-list" id="storyScriptList"></ol>
+      <div class="story-script-foot">点任意一句就能听发音 · 念完自动打勾 · 当前这句高亮</div>
+    </aside>
+
+    <div class="story-stage" id="storyStage">
+      <!-- 情景配图：铺满整个舞台，压暗 + 上下渐隐后当背景，角色和气泡压在它上面 -->
+      <div class="story-art" id="storyArt" aria-hidden="true"></div>
+      <!-- 取景框：四角 L 形描边 + 上下光带，压住大块空白 -->
+      <span class="story-frame" aria-hidden="true"></span>
+      <div class="story-actor story-self" id="storySelf">
+        <span class="story-speech" id="storySelfLine" hidden></span>
+        <span class="story-head"></span>
+        <span class="story-body"></span>
+        <span class="story-name" id="storySelfName">我</span>
+      </div>
+      <div class="story-caption" id="storyCaption">先在上面选一个情景</div>
+      <div class="story-actor story-partner" id="storyPartner" data-person="xiaomei">
+        <span class="story-speech" id="storyPartnerLine" hidden></span>
+        <span class="story-head"></span>
+        <span class="story-body"></span>
+        <span class="story-name" id="storyPartnerName">小美</span>
+      </div>
+    </div>
+    </div>
+
+    <div class="story-actions">
+      <button type="button" class="ghost" id="storyListen" hidden>🔊 先听一遍</button>
+      <button type="button" class="ghost" id="storyRepeat" hidden>再念一遍</button>
+      <button type="button" class="ghost" id="storyPickMore" hidden>换个情景</button>
+    </div>
+  </div>
+
+  <!-- 地图辨析：中间一块世界地图幕布，左侧是目标地区的「特色提示词」。
+       不出现国名，玩家读提示 → 在地图上点国家 → 揭晓时镜头推近目标（参考 GeoGuessr 的 zoom）。 -->
+  <div class="map-screen" id="mapScreen" hidden>
+    <div class="map-top">
+      <button type="button" class="ghost" id="mapBack">返回</button>
+      <div class="map-title">地图辨析</div>
+      <span class="map-net" id="mapNetBadge" hidden>联机中</span>
+      <div class="map-progress">
+        <span id="mapRound">第 1 题</span>
+        <span class="map-score" id="mapScore">得分 0</span>
+      </div>
+    </div>
+
+    <div class="map-main">
+      <aside class="map-prompt" id="mapPrompt">
+        <div class="map-prompt-head">
+          <span class="map-prompt-label">目标地区</span>
+          <button type="button" class="map-lang" id="mapLangBtn" title="切换提示词语言">中文 / EN</button>
+        </div>
+        <p class="map-hint" id="mapHint">正在准备地图…</p>
+        <div class="map-prompt-actions">
+          <button type="button" class="ghost" id="mapSpeak">🔊 念一遍</button>
+        </div>
+        <div class="map-picked" id="mapPicked">还没选地区 —— 在地图上点一个国家</div>
+        <button type="button" class="primary" id="mapConfirm" disabled>确认答案</button>
+        <div class="map-result" id="mapResult" hidden></div>
+        <!-- 小档案：答完才出现，国家代码 + 中英名 + 大洲（用户 m08269「看着空旷」） -->
+        <div class="map-card" id="mapCard" hidden></div>
+        <button type="button" class="ghost" id="mapNext" hidden>下一题</button>
+        <div class="map-dots" id="mapDots" aria-label="本轮战绩"></div>
+        <!-- 候选一览：按洲分组，找不着国家或者小屏上可以直接点（用户 m08269） -->
+        <div class="map-chips" id="mapChips" hidden></div>
+        <!-- 积分兑换：答对一题 +100，攒够 500 换 2 颗星（星星和情景对话共用同一个余额） -->
+        <div class="map-exchange" id="mapExchange">
+          <div class="map-exchange-head">
+            <span class="map-exchange-points" id="mapPoints">🌟 可用积分 0</span>
+            <span class="map-exchange-note" id="mapPointsNote">每答对一题 +100</span>
+          </div>
+          <div class="map-exchange-bar" aria-hidden="true"><i id="mapPointsFill"></i></div>
+          <button type="button" class="ghost map-exchange-btn" id="mapExchangeBtn" disabled>用 500 分换 2 颗星</button>
+        </div>
+        <p class="map-tip">点亮的是 28 个候选地区。点一个国家 → 确认，答错会告诉你选的地方离正确答案有多远。</p>
+      </aside>
+
+      <div class="map-stage" id="mapStage">
+        <div class="map-canvas" id="mapCanvas" aria-label="世界地图，点一个国家来作答"></div>
+        <span class="map-frame" aria-hidden="true"></span>
+        <div class="map-zoom">
+          <button type="button" id="mapZoomIn" aria-label="放大">+</button>
+          <button type="button" id="mapZoomOut" aria-label="缩小">−</button>
+          <button type="button" id="mapZoomFit" aria-label="回到全图">⤢</button>
+        </div>
+        <div class="map-legend" id="mapLegend">点亮的是候选地区 · 点一下选中</div>
+        <div class="map-hover" id="mapTip" hidden></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 联机大厅：建房 / 输房间码加入 / 房内玩家列表（用户 m05844） -->
+  <div class="overlay" id="onlineOverlay" hidden>
+    <div class="overlay-card online-card" role="dialog" aria-modal="true" aria-labelledby="onlineTitle">
+      <div class="step">联机 · 同一个 WiFi</div>
+      <h2 id="onlineTitle">一起打 Boss</h2>
+
+      <div id="onlineEntry">
+        <label class="online-field">你的名字
+          <input id="onlineName" type="text" maxlength="12" placeholder="阿伟" autocomplete="off" />
+        </label>
+        <label class="online-field">联机服务器
+          <input id="onlineBase" type="text" placeholder="留空就用当前地址；跨电脑填 http://192.168.1.5:8000" autocomplete="off" />
+        </label>
+        <div class="btn-row">
+          <button type="button" class="primary" id="onlineCreate">创建房间</button>
+        </div>
+        <div class="online-or">或者输入朋友给的房间码</div>
+        <div class="online-join">
+          <input id="onlineCode" type="text" maxlength="4" placeholder="7K2F" autocomplete="off" />
+          <button type="button" id="onlineJoin">加入</button>
+        </div>
+      </div>
+
+      <div id="onlineRoom" hidden>
+        <div class="online-code">房间 <b id="onlineCodeText">----</b></div>
+        <ul class="online-players" id="onlinePlayers"></ul>
+        <p class="online-tip" id="onlineTip">把房间码发给朋友，在同一个 WiFi 下打开本页就能加入。</p>
+        <div class="btn-row">
+          <button type="button" class="primary" id="onlineStart" disabled>等其他人加入…</button>
+          <button type="button" class="ghost" id="onlineLeave">离开房间</button>
+        </div>
+      </div>
+
+      <p class="online-note muted">语音只在你自己的电脑上识别，房间里传的只有「谁念对了哪个词」。</p>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="onlineClose">返回</button>
+      </div>
+    </div>
+  </div>
+
+
+</div>
+
+  <!-- 第一次进游戏先问一次识别方式（用户 m09708）：
+       别人点链接加入时不知道该怎么让麦克风工作，先让他选在线识别 / 下载离线模型 / 手动输入。
+       注意：这个浮层必须在 #startScreen 之外 —— 它是在进入游戏之后才打开的，
+       而 #startScreen 那时已经 hidden（display:none），放在里面会导致布局盒 0x0、根本看不见。 -->
+  <div class="overlay" id="asrOverlay" hidden>
+    <div class="overlay-card asr-card" role="dialog" aria-modal="true" aria-labelledby="asrTitle">
+      <div class="step">第一次来 · 先定一件事</div>
+      <h2 id="asrTitle">用哪种方式听你说话？</h2>
+      <p class="asr-lead">这台浏览器还没配识别服务。选一个就能玩，之后可以在「设置」里改。</p>
+      <div class="asr-choices" id="asrChoices">
+        <button type="button" class="asr-choice is-on" data-choice="online">
+          <b>浏览器在线识别</b>
+          <span>不用下载，需要联网；Chrome / Edge 支持最好</span>
+        </button>
+        <button type="button" class="asr-choice" data-choice="offline">
+          <b>下载离线模型（Vosk，约 40MB）</b>
+          <span>断网也能用；第一次要下载并在浏览器里解包，很慢</span>
+        </button>
+        <button type="button" class="asr-choice" data-choice="manual">
+          <b>手动输入</b>
+          <span>不开麦克风，打拼音或汉字提交</span>
+        </button>
+      </div>
+      <button type="button" class="start-primary" id="asrConfirm">用这个方式开始</button>
+      <p class="asr-note" id="asrNote"></p>
+    </div>
+  </div>
+
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      声调魔王
+      <span>TONE BOSS · Vosk 离线识别 + 智聆 SOE 发音评测</span>
+    </div>
+    <div class="top-actions">
+      <button class="ghost" id="calibBtn">重新校准音域</button>
+      <button class="ghost" id="loadVoskBtn">加载离线语音模型</button>
+      <button class="ghost" id="listenBtn" title="在战斗间隙听音辨调">🎧 听力练习</button>
+      <button class="ghost" id="homeBtn" title="回到开始页（会清掉本局的模式与选词）">🏠 开始页</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="col-main">
+      <!-- 横板舞台：占满主列宽度，16:9，让弹幕有足够的横向空间 -->
+      <div class="stage-wrap">
+        <div class="bossbar">
+          <div class="bossbar-head">
+            <span class="boss-name" id="bossName">声调魔王</span>
+            <span class="hp-text"><span id="bossHpText">100 / 100</span></span>
+          </div>
+          <div class="hpbar" id="bossHpBar" role="progressbar" aria-label="Boss 血量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="hpfill" id="bossHpFill"></div></div>
+          <div class="badges">
+            <span class="badge badge-act" id="actLabel">第 1/3 关</span>
+            <span class="badge" id="phaseLabel">开场</span>
+            <span class="badge" id="cycleLabel">第 1 轮 · 弹幕 1/3</span>
+            <span class="badge" id="slotLabel">攻击位 0/3</span>
+            <span class="badge" id="staggerLabel">僵直 0/3</span>
+          </div>
+          <!-- 联机时才有内容：房间码 + 每人念掉了几个红弹幕 -->
+          <div class="online-hud" id="onlineHud" hidden>
+            <span class="online-hud-room">房间 <b id="onlineHudRoom">----</b></span>
+            <span class="online-hud-word" id="onlineHudWord" hidden></span>
+            <span class="online-hud-players" id="onlineHudPlayers"></span>
+          </div>
+        </div>
+
+        <canvas id="stage" role="img" aria-label="战斗舞台"></canvas>
+
+        <div class="bossline" id="bossLine">
+          <span class="zh">准备开始。</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <label class="toggle" title="自动连发：点一次黄色按钮后，每隔 3 秒自动放一波弹幕">
+          <input type="checkbox" id="autoBarrage" />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">自动连发</span>
+        </label>
+        <button class="mic" id="micBtn" aria-describedby="micHint">🎤 开始</button>
+        <div class="mic-hint" id="micHint">按空格念出目标词；WASD 移动角色。</div>
+        <div class="btn-row">
+          <button class="ghost" id="retryBtn">↻ 再念一次（不消耗攻击位）</button>
+          <button class="ghost" id="acceptBtn" hidden>✔ 就这样，继续</button>
+          <button class="ghost" id="continueBtn" hidden>继续 →</button>
+          <button class="ghost" id="restartBtn" hidden>再来一局</button>
+        </div>
+        <form class="manual" id="manualRow" hidden>
+          <label for="manualInput">识别不可用时的兜底：直接输入你念的拼音或汉字</label>
+          <div class="manual-row" id="manualForm">
+            <input id="manualInput" type="text" placeholder="例如：ma3 或 马" autocomplete="off" />
+            <button type="submit" class="ghost">提交</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="feedback idle" id="feedback" role="status" aria-live="polite" aria-atomic="true">
+        <div class="fb-detail">准备就绪。听清目标词，然后念出来。</div>
+      </div>
+
+      <div class="hintbar">
+        <span id="hintLabel">提示等级 0：只有拼音</span>
+      </div>
+    </section>
+
+    <aside class="col-side">
+      <section class="panel">
+        <h2>环境自检</h2>
+        <div class="diag" id="diagBody"></div>
+        <div class="diag-notes" id="diagNotes"></div>
+      </section>
+
+      <section class="panel">
+        <h2 id="wordCardTitle">当前词汇（全部等级）</h2>
+        <div class="wordcard" id="wordCard">—</div>
+      </section>
+
+      <!-- 用户 m05171：去掉右侧「声调参考」「发音要点」两个面板。
+           panels.js 里 mountPanels 仍保留（有 null 保护），只是页面不再提供容器。 -->
+
+      <section class="panel">
+        <h2>设置</h2>
+        <form id="settingsForm" class="settings">
+          <label>
+            Vosk 中文模型地址（.tar.gz）
+            <input name="voskModelUrl" type="text" placeholder="vendor/models/vosk-model-small-cn-0.3.tar.gz" />
+            <button type="button" class="ghost mini" id="fillVoskUrl" title="填入随包附带的默认模型路径">填入默认</button>
+            <button type="button" class="ghost mini" id="clearVoskCache" title="删掉浏览器里缓存的模型解包结果（加载反复失败时用）">清除语音缓存</button>
+          </label>
+          <label>
+            本地识别服务（可选，留空则用浏览器内 Vosk）
+            <input name="asrLocalUrl" type="text" placeholder="http://127.0.0.1:8788" />
+            <span class="muted">先跑 <code>python tools/vosk-server.py</code>，再把这个地址填进来。模型在本地进程里加载，约 0.3 秒。</span>
+          </label>
+          <label>
+            识别方式（没有本地服务时用哪种）
+            <select name="asrChoice">
+              <option value="">自动（有本地服务优先）</option>
+              <option value="online">浏览器在线识别</option>
+              <option value="offline">浏览器内离线模型（Vosk）</option>
+              <option value="manual">手动输入</option>
+            </select>
+          </label>
+          <label>
+            本地发音服务（可选，留空自动探测 8789）
+            <input name="ttsLocalUrl" type="text" placeholder="http://127.0.0.1:8789" />
+            <span class="muted">先跑 <code>python tools/tts-server.py</code>。词卡喇叭会用固定的微软神经语音念词，声调比系统自带语音包稳。</span>
+          </label>
+          <label>
+            发音人
+            <select name="ttsVoice">
+              <option value="zh-CN-XiaoxiaoNeural">晓晓（女声，默认）</option>
+              <option value="zh-CN-XiaoyiNeural">晓伊（女声，活泼）</option>
+              <option value="zh-CN-YunxiNeural">云希（男声）</option>
+              <option value="zh-CN-YunyangNeural">云扬（男声，播音）</option>
+              <option value="zh-CN-YunjianNeural">云健（男声，沉稳）</option>
+            </select>
+          </label>
+          <label>
+            发音评测模式
+            <select name="soeMode">
+              <option value="mock">本地近似（默认，离线）</option>
+              <option value="proxy">经本地代理调用真实 SOE</option>
+              <option value="manual">手工填入响应</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+          <label>
+            代理地址
+            <input name="soeEndpoint" type="text" placeholder="/soe" />
+          </label>
+          <label>
+            苛刻指数（1.0 最宽松 ~ 4.0 最严格）
+            <input name="soeScoreCoeff" type="number" min="1" max="4" step="0.1" value="1" />
+          </label>
+          <label>
+            对话引擎
+            <select name="dialogueMode">
+              <option value="scripted">本地脚本（默认，离线）</option>
+              <option value="openai-compat">OpenAI 兼容服务</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+          <label>
+            对话服务地址
+            <input name="dialogueEndpoint" type="text" placeholder="/chat" />
+          </label>
+          <button type="submit" class="ghost">保存设置</button>
+          <p class="settings-note">
+            密钥永远不要填在这里。腾讯云的 SecretId / SecretKey 只能放在
+            <code>tools/soe-proxy.mjs</code> 的环境变量里，由本地代理持有。
+          </p>
+        </form>
+      </section>
+
+      <section class="panel">
+        <h2>运行日志</h2>
+        <div class="log" id="logBody"></div>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<!-- 音域校准 -->
+<div class="overlay" id="calibPanel" hidden role="dialog" aria-modal="true" aria-labelledby="calibTitle">
+  <div class="overlay-card">
+    <div class="step" id="calibStage">第一步 / 共两步</div>
+    <h2 id="calibTitle">先校准你的音域</h2>
+    <p id="calibDesc">
+      中文声调是<b>相对</b>的：同一个「妈」，男声和女声的绝对频率可以差一倍。
+      如果拿母语者的固定基准给你打分，你会从第一关就被判「发音很差」——
+      这正是多数中文评测产品劝退学习者的原因。先让程序认识你的音域，约 15 秒。
+    </p>
+    <div class="calibbar"><div class="calibfill" id="calibMeter"></div></div>
+    <button class="mic" id="calibGo">开始采集低音</button>
+    <button class="ghost" id="calibSkip">跳过校准，用默认音域（90–230 Hz）</button>
+  </div>
+</div>
+
+<!-- 三颗心用完：确认是否再来一次（不再自动半血重来） -->
+<div class="overlay" id="deadOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="deadTitle">
+  <div class="overlay-card dead-card">
+    <h2 id="deadTitle">你被打倒了</h2>
+    <div class="btn-row">
+      <button class="mic" id="deadRetry">再来一次</button>
+      <button class="ghost" id="deadHome">回到开始页</button>
+    </div>
+  </div>
+</div>
+
+<!-- 联机救援：队友倒下后，在左侧空白处念对字把他扶起来 -->
+<div class="rescue-card" id="rescueCard" hidden role="dialog" aria-labelledby="rescueTitle">
+  <div class="rescue-step">联机救援</div>
+  <h3 id="rescueTitle"><b id="rescueName">队友</b> 倒下了</h3>
+  <div class="rescue-chars" id="rescueChars"></div>
+  <p class="rescue-tip" id="rescueTip">念出任意一个字把他扶起来（也可以点它）</p>
+</div>
+
+<!-- 听力练习：只在战斗间隙可用（战斗中弹幕仍在推进，盖浮层会白白掉心） -->
+<div class="overlay" id="listenPanel" hidden role="dialog" aria-modal="true" aria-labelledby="listenTitle">
+  <div class="overlay-card listen-card" id="listenCard" tabindex="-1">
+    <div class="step" id="listenStep">第 1 / 10 题</div>
+    <h2 id="listenTitle">听音辨调</h2>
+    <p id="listenDesc">
+      听一个音节，从下面这组<b>声母韵母相同、只有声调不同</b>的字里选出你听到的那个。
+      选项里不显示拼音声调 —— 那等于把答案写在题面上。
+    </p>
+    <div class="listen-score" id="listenScore"></div>
+    <button class="mic" id="listenPlay">🔊 再听一次</button>
+    <div class="listen-choices" id="listenChoices" role="group" aria-label="候选字（按数字键 1-4 选择）"></div>
+    <div class="listen-feedback" id="listenFeedback" role="status" aria-live="polite"></div>
+    <div class="btn-row">
+      <button class="ghost" id="listenNext" hidden>下一题 →</button>
+      <button class="ghost" id="listenRestart" hidden>再练一轮</button>
+      <button class="ghost" id="listenClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  // 版本指纹：刷新后看控制台第一行，就能确认浏览器跑的是哪一版
+  console.info('[ToneBoss] boot v2026-11-27-0150');
+
+  /* ── 启动前先挡掉最常见的两个「环境不对」──
+     ① file:// 双击打开：ES module 的 import 会被浏览器的 CORS 策略拦掉，
+        报错是 `Failed to fetch dynamically imported module` —— 这句话
+        对使用者毫无信息量，所以这里提前给出人话解释。
+     ② 麦克风只在安全上下文（https / localhost）可用。 */
+
+  function showBootError(title, html) {
+    const box = document.createElement('div');
+    box.className = 'boot-error';
+    box.innerHTML = `<h2>${title}</h2>${html}`;
+    document.body.appendChild(box);
+  }
+
+  if (location.protocol === 'file:') {
+    showBootError('需要用本地服务器打开（不能双击 HTML）', `
+      <p>当前地址是 <code>${location.href}</code>，协议是 <code>file:</code>。</p>
+      <p>浏览器不允许 <code>file://</code> 页面加载 ES 模块（每个本地文件都是独立来源，
+        会被 CORS 拦掉），而且麦克风权限也只在 <code>http://localhost</code> 或
+        <code>https</code> 下才给。所以这个游戏<strong>必须</strong>通过本地服务器打开。</p>
+      <p>在项目目录下开一个终端，执行：</p>
+      <pre>node tools/dev-server.mjs --serve dist</pre>
+      <p>然后浏览器打开它打印出来的地址（默认是
+        <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a>）。</p>
+      <p class="muted">顺带一提：这样打开之后，模型解包结果会缓存进浏览器存储，
+        下次进来会快很多。</p>
+    `);
+  } else {
+    try {
+      // 带版本参数：URL 变了浏览器就必须重新下载，不会复用旧模块
+      const { createApp } = await import('./src/app.js?v=20261128-1400');
+      // 错题本：开始页浮层与情景/地图的记录共用这一份
+      const {
+        MISTAKE_MODES, listMistakes, countMistakes, clearMistakes, mistakeSummary, modeLabel, recordMistake,
+        dueMistakes, reviewSummary, mistakeStats, tagLabel
+      } = await import('./src/mistakes.js?v=20261128-1400');
+      // 词库只读用来算难度选项（每个等级有多少词、举几个例子）
+      const { HSK_SYSTEMS, vocabPool } = await import('./src/core/levels.js?v=20261125-2130');
+      const { loadSettings } = await import('./src/settings.js?v=20261125-2130');
+      // 错因 → 人话提示（和结算面板共用一份文案）
+      const { TONE_CONFUSION_HINTS } = await import('./src/ui/copy.js?v=20261127-0100');
+      // 情景对话的常开麦克风：和战斗同一套采集 + 识别
+      const { createStoryVoice } = await import('./src/story/voice.js?v=20261202-2300');
+      // 情景对话的星级（用户 m10832）：整句全对 2 颗、有一点小错误 1 颗、对不上不推进
+      const { STORY_STARS, storyStarsFor, storyStarText, storyAdvances } = await import('./src/story/stars.js?v=20261202-2300');
+      // 句子级比对：和战斗判分共用同一套宽容匹配器，避免两处标准不一致
+      const { match: matchSentence } = await import('./src/core/match.js?v=20261202-2300');
+      // 地图辨析：28 个国家的特色提示词 + 质心距离（centers.js 由 tools/make-world-map.py 生成）
+      const { MAP_COUNTRIES, findCountry, countryMeta, countryCenter, distanceKm, formatKm, buildQuestionQueue } = await import('./src/map/countries.js?v=20261125-2130');
+      // 陪练伙伴：情景对话里的「对方」由小美/阿伟扮演，各有音色（用户 m08726）
+      const { PEOPLE, personById, personForScene } = await import('./src/core/people.js?v=20261127-0100');
+      const app = createApp(document);
+      window.__TONE_BOSS__ = app;   // 便于在控制台做诊断
+
+      // ── 联机大厅 ──────────────────────────────────────────────
+      // started / enterGame 在下面才赋值，但大厅的 SSE 回调要用它们
+      // （房主开局、刷新恢复），所以必须先声明 —— 否则回调撞上 TDZ 直接抛错。
+      let started = false;
+      let enterGame = () => {};
+      // selfSeeded：服务器里的自己坐标只用来播种一次初始站位，之后横坐标归玩家控制，
+      // 否则服务器回灌的旧坐标会把玩家自己拽回去。
+      let selfSeeded = false;
+
+      // 只传「谁念对了哪个词」，音频与识别都在各自电脑上。
+      const { createNet } = await import('./src/net.js?v=20261125-2130');
+      const net = createNet({
+        baseUrl: (() => { try { return sessionStorage.getItem('tone-boss-net-base') || ''; } catch { return ''; } })(),
+        log: (msg, data) => { try { console.info('[net]', msg, data ?? ''); } catch { /* ignore */ } }
+      });
+      window.__NET__ = net;   // 控制台 / 自动化冒烟用
+      // 钩子只在真正进房间后才挂：有钩子就等于「这是联机局」，
+      // 舞台也会因此切竖版。页面一加载就挂的话，开始页和单人局会一直是竖版。
+      const installOnlineHook = () => {
+        app.setOnlineHook?.({
+          onSay: (word, text) => { net.say(text, word).catch((err) => console.info('[net] 上报失败', err?.message)); },
+          onMove: (pos) => { net.move(pos?.x, pos?.y); },
+          // 自己倒下 → 通知房间，别人的屏幕会弹出救援窗
+          onDown: (down) => { net.down(down).catch((err) => console.info('[net] 倒地上报失败', err?.message)); }
+        });
+      };
+      // 队友小人的配色：避开自己用的米白，四种高饱和色一眼就能分开
+      const PEER_COLORS = ['#4ec3d9', '#ff77c8', '#7bd88f', '#f2c14e'];
+      /** 把房间里的队友坐标灌进舞台，顺便播种一次自己的初始站位。 */
+      const syncPeers = (room) => {
+        if (!room) return;
+        const list = room.players ?? [];
+        const me = list.find((p) => p.id === net.playerId);
+        if (!selfSeeded) {
+          selfSeeded = true;
+          // 切竖版布局 + 把出生点放在服务器给的槽位上（A/D 之后由玩家自己走）
+          app.setSelfSlot?.(Number.isFinite(me?.x) ? me.x : 0.5);
+        }
+        const others = list.filter((p) => p.id !== net.playerId);
+        app.setPeers?.(others.map((p, i) => ({
+          name: p.name,
+          x: Number.isFinite(p.x) ? p.x : 0.12 + i * 0.07,
+          y: Number.isFinite(p.y) ? p.y : 0.86,
+          down: Boolean(p.down),
+          color: PEER_COLORS[i % PEER_COLORS.length]
+        })));
+      };
+
+      const onlineOverlay = document.getElementById('onlineOverlay');
+      const onlineTitle = document.getElementById('onlineTitle');
+      const onlineEntry = document.getElementById('onlineEntry');
+      const onlineRoom = document.getElementById('onlineRoom');
+      const onlineName = document.getElementById('onlineName');
+      const onlineBase = document.getElementById('onlineBase');
+      const onlineCode = document.getElementById('onlineCode');
+      const onlineCodeText = document.getElementById('onlineCodeText');
+      const onlinePlayers = document.getElementById('onlinePlayers');
+      const onlineTip = document.getElementById('onlineTip');
+      const onlineStart = document.getElementById('onlineStart');
+      const onlineCreateBtn = document.getElementById('onlineCreate');
+      const onlineJoinBtn = document.getElementById('onlineJoin');
+      // 名字来自局域网里的朋友 —— 一律转义再塞进 innerHTML
+      const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+      const renderHud = (room) => {
+        const hud = document.getElementById('onlineHud');
+        if (!hud || !room) return;
+        hud.hidden = false;
+        document.getElementById('onlineHudRoom').textContent = room.id || '----';
+        const all = room.players ?? [];
+        const others = all.filter((p) => p.id !== net.playerId);
+        // 合作局要几个人念对才换字 —— 让玩家看得见谁已经念对了
+        const hitters = new Set(room.hitters ?? []);
+        const wordEl = document.getElementById('onlineHudWord');
+        if (wordEl) {
+          const show = room.mode === 'coop' && room.phase === 'playing';
+          wordEl.hidden = !show;
+          wordEl.textContent = show ? '本词 ' + (room.wordHits || 0) + '/' + (room.wordNeed || 1) + ' 人念对' : '';
+        }
+        document.getElementById('onlineHudPlayers').innerHTML = all.map((p) => {
+          const me = p.id === net.playerId;
+          const hit = hitters.has(p.id);
+          const color = me ? '#f2ede2' : PEER_COLORS[Math.max(0, others.findIndex((o) => o.id === p.id)) % PEER_COLORS.length];
+          return '<span class="online-hud-p' + (hit ? ' is-hit' : '') + '"><i class="dot" style="background:' + color + '"></i>'
+            + esc(p.name) + (hit ? ' ✓' : '') + ' <b>' + (p.score || 0) + '</b></span>';
+        }).join('');
+      };
+      const renderPlayers = (room) => {
+        if (!room) return;
+        renderHud(room);
+        onlineCodeText.textContent = room.id || '----';
+        const list = room.players ?? [];
+        onlinePlayers.innerHTML = list.map((p) => {
+          const me = p.id === net.playerId;
+          return '<li class="online-player' + (me ? ' is-me' : '') + '">'
+            + '<span class="dot"></span>'
+            + '<span class="who">' + esc(p.name) + (p.id === room.hostId ? ' · 房主' : '') + (me ? '（你）' : '') + '</span>'
+            + '<span class="tag">' + (p.score ? p.score + ' 红' : '在场') + '</span>'
+            + '</li>';
+        }).join('') || '<li class="online-player"><span class="who">还没有人</span></li>';
+        onlineStart.disabled = !net.isHost;
+        onlineStart.textContent = net.isHost ? ('开始（' + list.length + ' 人）') : '等房主开始…';
+      };
+      const showRoomView = (room) => {
+        if (onlineEntry) onlineEntry.hidden = true;
+        if (onlineRoom) onlineRoom.hidden = false;
+        renderPlayers(room);
+      };
+      // 三种玩法共用一个大厅，标题和提示按模式走（用户 m08001）
+      let onlineMode = 'coop';
+      const onlineModeText = (mode) => {
+        if (mode === 'story') {
+          return {
+            title: '一起练对话',
+            tip: '把房间码发给朋友：他打开本页 →「休闲玩法 → 情景对话」→ 和朋友一起，输码进来就行。'
+          };
+        }
+        if (mode === 'map') {
+          return {
+            title: '一起找国家',
+            tip: '把房间码发给朋友：他打开本页 →「休闲玩法 → 地图辨析」→ 和朋友一起，输码进来就行。'
+          };
+        }
+        return { title: '一起打 Boss', tip: '把房间码发给朋友，在同一个 WiFi 下打开本页就能加入。' };
+      };
+      const openOnline = (mode = 'coop') => {
+        onlineMode = ['coop', 'story', 'map'].includes(mode) ? mode : 'coop';
+        if (!onlineOverlay) return;
+        const text = onlineModeText(onlineMode);
+        if (onlineTitle) onlineTitle.textContent = text.title;
+        if (onlineEntry) onlineEntry.hidden = false;
+        if (onlineRoom) onlineRoom.hidden = true;
+        onlineTip.textContent = text.tip;
+        if (net.room) showRoomView(net.room);
+        onlineOverlay.hidden = false;
+        onlineName?.focus?.();
+      };
+      const closeOnline = () => { if (onlineOverlay) onlineOverlay.hidden = true; };
+
+      /* ── 情景对话（用户 m06825）──
+         一块独立画面：没有 Boss、判定区、大血条和题词框，只有两个人
+         和一个可搜索的日常情景下拉。选情景后，对方先说第一句。 */
+      // 每个情景是一段完整的多轮对话。turns 里 [who, text]：
+      // who = 'them' 对方说，'me' 我照着念。左侧台词本会把它们全列出来。
+      const STORY_SCENES = [
+        { name: '在咖啡店点单', partner: '店员', icon: '☕', art: 'assets/story/coffee.png', turns: [
+          ['them', '欢迎光临，喝点什么？'],
+          ['me', '一杯美式，谢谢。'],
+          ['them', '冰的还是热的？'],
+          ['me', '冰的，少冰。'],
+          ['them', '现在喝还是带走？'],
+          ['me', '带走，谢谢。'],
+          ['them', '要加糖吗？'],
+          ['me', '不用，就这样。'],
+          ['them', '好的，一杯冰美式，马上就好。'],
+        ] },
+        { name: '在餐厅点菜', partner: '服务员', icon: '🍜', art: 'assets/story/restaurant.png', turns: [
+          ['them', '几位？现在点菜吗？'],
+          ['me', '两位，现在就点。'],
+          ['them', '想吃点什么？'],
+          ['me', '一份宫保鸡丁。'],
+          ['them', '要辣吗？'],
+          ['me', '微辣就好。'],
+          ['them', '主食吃什么？'],
+          ['me', '两碗米饭，谢谢。'],
+          ['them', '好嘞，稍等一会儿。'],
+        ] },
+        { name: '超市结账', partner: '收银员', icon: '🛒', art: 'assets/story/supermarket.png', turns: [
+          ['them', '有会员卡吗？'],
+          ['me', '没有，谢谢。'],
+          ['them', '袋子要吗？'],
+          ['me', '要一个，谢谢。'],
+          ['them', '一共四十二块。'],
+          ['me', '可以扫码吗？'],
+          ['them', '可以，扫这里。'],
+          ['me', '好了，谢谢。'],
+          ['them', '收好小票，欢迎再来。'],
+        ] },
+        { name: '向路人问路', partner: '路人', icon: '🧭', art: 'assets/story/street.png', turns: [
+          ['them', '你在找什么地方？'],
+          ['me', '地铁站。'],
+          ['them', '坐几号线？'],
+          ['me', '二号线。'],
+          ['them', '往前走两个路口。'],
+          ['me', '然后呢？'],
+          ['them', '然后右转就到了。'],
+          ['me', '好的，谢谢您。'],
+          ['them', '不客气，路上小心。'],
+        ] },
+        { name: '坐地铁换乘', partner: '站务员', icon: '🚇', art: 'assets/story/metro.png', turns: [
+          ['them', '你要去哪一站？'],
+          ['me', '人民广场。'],
+          ['them', '你从哪边过来？'],
+          ['me', '从火车站过来。'],
+          ['them', '那要换一次线。'],
+          ['me', '换几号线？'],
+          ['them', '坐 1 号线，再换 2 号线。'],
+          ['me', '明白了，谢谢。'],
+          ['them', '站台在下面，慢走。'],
+        ] },
+        { name: '医院挂号', partner: '挂号员', icon: '🏥', art: 'assets/story/hospital.png', turns: [
+          ['them', '挂哪个科？'],
+          ['me', '内科，谢谢。'],
+          ['them', '怎么了？'],
+          ['me', '我有点发烧。'],
+          ['them', '发烧几天了？'],
+          ['me', '两天了。'],
+          ['them', '带医保卡了吗？'],
+          ['me', '带了，在这里。'],
+          ['them', '内科在三楼，先量个体温。'],
+        ] },
+        { name: '药店买药', partner: '药师', icon: '💊', art: 'assets/story/pharmacy.png', turns: [
+          ['them', '哪里不舒服？'],
+          ['me', '嗓子疼。'],
+          ['them', '疼几天了？'],
+          ['me', '两天。'],
+          ['them', '有没有吃过这种药？'],
+          ['me', '吃过，没有过敏。'],
+          ['them', '一天两次，饭后吃。'],
+          ['me', '好的，谢谢。'],
+          ['them', '多喝水，别吃辣的。'],
+        ] },
+        { name: '租房看房', partner: '房东', icon: '🏠', art: 'assets/story/rent.png', turns: [
+          ['them', '你想租多大的房子？'],
+          ['me', '一室一厅。'],
+          ['them', '预算多少？'],
+          ['me', '三千左右。'],
+          ['them', '什么时候能入住？'],
+          ['me', '下个月。'],
+          ['them', '我这儿有套离地铁近的。'],
+          ['me', '可以看看吗？'],
+          ['them', '可以，我带你去。'],
+        ] },
+        { name: '理发店剪发', partner: '理发师', icon: '💇', art: 'assets/story/hair.png', turns: [
+          ['them', '想怎么剪？'],
+          ['me', '短一点，谢谢。'],
+          ['them', '两边推掉吗？'],
+          ['me', '推掉。'],
+          ['them', '上面留多长？'],
+          ['me', '留两指。'],
+          ['them', '要洗头吗？'],
+          ['me', '不用，只剪。'],
+          ['them', '好，两边推短，上面留一点。'],
+        ] },
+        { name: '面试自我介绍', partner: '面试官', icon: '💼', art: 'assets/story/interview.png', turns: [
+          ['them', '先做个自我介绍吧。'],
+          ['me', '您好，我叫小林。'],
+          ['them', '以前做什么工作？'],
+          ['me', '做过两年运营。'],
+          ['them', '为什么想换工作？'],
+          ['me', '想试试新的项目。'],
+          ['them', '你觉得自己最大的优点是什么？'],
+          ['me', '学得快，也不怕麻烦。'],
+          ['them', '好，我们下周通知你。'],
+        ] },
+        { name: '酒店入住', partner: '前台', icon: '🏨', art: 'assets/story/hotel.png', turns: [
+          ['them', '有预订吗？'],
+          ['me', '有，一间大床房。'],
+          ['them', '住几晚？'],
+          ['me', '两晚。'],
+          ['them', '需要早餐吗？'],
+          ['me', '要一份。'],
+          ['them', '身份证带了吗？'],
+          ['me', '带了，给您。'],
+          ['them', '房卡给您，房间在 1208。'],
+        ] },
+        { name: '寄快递', partner: '快递员', icon: '📦', art: 'assets/story/courier.png', turns: [
+          ['them', '寄到哪儿？'],
+          ['me', '寄到杭州。'],
+          ['them', '寄什么？'],
+          ['me', '一本书。'],
+          ['them', '要保价吗？'],
+          ['me', '不用。'],
+          ['them', '运费十二块。'],
+          ['me', '好的，扫码。'],
+          ['them', '单号发你手机上。'],
+        ] },
+        { name: '打电话约朋友', partner: '朋友', icon: '🍻', art: 'assets/story/friend.png', turns: [
+          ['them', '喂，周末有空吗？'],
+          ['me', '有啊，怎么了？'],
+          ['them', '想一起吃饭吗？'],
+          ['me', '好啊。'],
+          ['them', '先吃饭，再看电影？'],
+          ['me', '好，先吃饭吧。'],
+          ['them', '那六点，老地方见。'],
+          ['me', '好，六点见。'],
+          ['them', '别忘了带伞，可能下雨。'],
+        ] },
+        { name: '健身房办卡', partner: '会籍顾问', icon: '🏋️', art: 'assets/story/gym.png', turns: [
+          ['them', '想练器械还是上团课？'],
+          ['me', '先看看环境。'],
+          ['them', '一周能来几次？'],
+          ['me', '三次左右。'],
+          ['them', '晚上来还是白天来？'],
+          ['me', '晚上。'],
+          ['them', '办三个月的卡最划算。'],
+          ['me', '多少钱？'],
+          ['them', '我带你转一圈再说。'],
+        ] },
+        { name: '机场接人', partner: '接机的人', icon: '✈️', art: 'assets/story/airport.png', turns: [
+          ['them', '航班到了吗？'],
+          ['me', '刚落地。'],
+          ['them', '我在 3 号出口等你。'],
+          ['me', '好，我马上出来。'],
+          ['them', '你穿什么颜色的衣服？'],
+          ['me', '黑色外套。'],
+          ['them', '我举着牌子。'],
+          ['me', '看到你了。'],
+          ['them', '这边，我帮你拿行李。'],
+        ] },
+        { name: '商店退换货', partner: '店员', icon: '↩️', art: 'assets/story/return.png', turns: [
+          ['them', '有什么问题吗？'],
+          ['me', '这件衣服小了。'],
+          ['them', '想换大一号吗？'],
+          ['me', '对，可以换吗？'],
+          ['them', '小票还在吗？'],
+          ['me', '在，给您。'],
+          ['them', '穿过没有？'],
+          ['me', '只试过一次。'],
+          ['them', '同款有大一号的，我给您拿。'],
+        ] }
+      ];
+      const storyScreen = document.getElementById('storyScreen');
+      const storySearch = document.getElementById('storySearch');
+      const storyToggle = document.getElementById('storyToggle');
+      const storyDropdown = document.getElementById('storyDropdown');
+      const storyCaption = document.getElementById('storyCaption');
+      const storyPartnerName = document.getElementById('storyPartnerName');
+      const storyPartnerEl = document.getElementById('storyPartner');
+      const storyBuddyEl = document.getElementById('storyBuddy');
+      const storyArt = document.getElementById('storyArt');
+      const storyPartnerLine = document.getElementById('storyPartnerLine');
+      const storySelfLine = document.getElementById('storySelfLine');
+      const storySceneName = document.getElementById('storySceneName');
+      const storyMicEl = document.getElementById('storyMic');
+      const storyStarsEl = document.getElementById('storyStars');
+      const storyListen = document.getElementById('storyListen');
+      const storyRepeat = document.getElementById('storyRepeat');
+      const storyPickMore = document.getElementById('storyPickMore');
+      const storyScriptList = document.getElementById('storyScriptList');
+      const storyScriptProgress = document.getElementById('storyScriptProgress');
+      const storySelf = document.getElementById('storySelf');
+      const lookBtn = document.getElementById('lookBtn');
+      const lookOverlay = document.getElementById('lookOverlay');
+      const lookClose = document.getElementById('lookClose');
+      const lookGrid = document.getElementById('lookGrid');
+      const lookStarsEl = document.getElementById('lookStars');
+      let storyMatches = STORY_SCENES.slice();
+      let storyActiveIndex = -1;
+
+      /* ── 情景对话的玩法（用户 m06916：不要对抗性，偏娱乐）──
+         麦克风常开，说完一句自动识别，然后按「整句念得准不准」给星（用户 m10832）：
+         整句全对 2 颗、有一点小错误 1 颗、对不上不推进也不扣分。
+         不计时、不掉血 —— 没听清只是「再说一次就好」。 */
+      let storyVoice = null;
+      let lastStoryText = '';
+      let lastStoryAt = 0;
+      let storyScene = null;
+      let storyDone = 0;            // 已经念成几句，等于 meIndexesOf(...) 的下标
+      let storyMissStreak = 0;      // 连续几遍没对上：到 3 遍就放行给 1 颗星，别把人卡在同一句
+      let storyApplyingSync = false; // 正在回放别人的同步时不要再广播回去，否则来回打转
+      const STAR_KEY = 'tone-boss-stars';
+      const loadStars = () => {
+        try {
+          const n = parseInt(localStorage.getItem(STAR_KEY) || '0', 10);
+          return Number.isFinite(n) && n > 0 ? n : 0;
+        } catch { return 0; }
+      };
+      const saveStars = () => {
+        try { localStorage.setItem(STAR_KEY, String(storyStars)); } catch { /* ignore */ }
+      };
+      let storyStars = loadStars();
+
+      const meIndexesOf = (scene) => scene.turns
+        .map((t, i) => (t[0] === 'me' ? i : -1))
+        .filter((i) => i >= 0);
+      const themBefore = (scene, meIdx) => {
+        for (let i = meIdx - 1; i >= 0; i -= 1) if (scene.turns[i][0] === 'them') return scene.turns[i][1];
+        return '';
+      };
+      const lastThemOf = (scene) => {
+        for (let i = scene.turns.length - 1; i >= 0; i -= 1) if (scene.turns[i][0] === 'them') return scene.turns[i][1];
+        return '';
+      };
+
+      /* ── 陪练伙伴（用户 m08726）──
+         小美/阿伟扮演情景里的「对方」：名字、颜色、音色都跟着换。
+         手选一次就记进本地（BUDDY_KEY）；没手选就按情景名稳定分配，
+         同一个情景每次进来都是同一个人，不会刷新一下换了张脸。 */
+      const BUDDY_KEY = 'tone-boss-buddy';
+      const loadBuddyPick = () => {
+        try {
+          const raw = localStorage.getItem(BUDDY_KEY) || '';
+          return PEOPLE.some((x) => x.id === raw) ? raw : '';
+        } catch { return ''; }
+      };
+      let buddyPick = loadBuddyPick();
+
+      const buddy = () => {
+        if (buddyPick) return personById(buddyPick);
+        return storyScene ? personForScene(storyScene.name) : PEOPLE[0];
+      };
+      const buddyName = () => buddy().name;
+
+      const renderBuddy = () => {
+        const who = buddy();
+        // 舞台上的对方：data-person 决定颜色与配饰（见 styles.css）
+        if (storyPartnerEl) storyPartnerEl.dataset.person = who.id;
+        if (storyPartnerName) storyPartnerName.textContent = who.name;
+        storyBuddyEl?.querySelectorAll?.('.story-buddy-btn').forEach((b) => {
+          const on = b.dataset.person === who.id;
+          b.classList.toggle('is-on', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        // 台词本里已经渲染出来的「对方」也跟着改名
+        storyScriptList?.querySelectorAll?.('.story-script-line.is-them .script-who')
+          .forEach((el) => { el.textContent = who.name; });
+      };
+
+      storyBuddyEl?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('.story-buddy-btn');
+        if (!btn) return;
+        const id = btn.dataset.person;
+        if (!PEOPLE.some((x) => x.id === id)) return;
+        buddyPick = id;
+        try { localStorage.setItem(BUDDY_KEY, id); } catch { /* 隐私模式忽略 */ }
+        renderBuddy();
+        const who = buddy();
+        storySay(who.name + '：' + who.intro);
+        // 换人就让新伙伴先说一句 —— 否则「换了」只有文字，没有实感
+        const line = storyScene ? lastThemOf(storyScene) : '';
+        if (line) speakStoryLine(line, 'them');
+      });
+
+      const renderStoryStars = () => {
+        // 星星是能花掉的余额，别写成「N 句」—— 买了外观之后句数就对不上了
+        if (storyStarsEl) storyStarsEl.textContent = '🌟 ' + storyStars + ' 颗';
+        if (lookStarsEl) lookStarsEl.textContent = String(storyStars);
+      };
+      // 左侧台词本：整段对话都列出来，念过的打勾变淡，当前这句高亮
+      const renderStoryScript = () => {
+        if (!storyScriptList) return;
+        if (!storyScene) {
+          storyScriptList.innerHTML = '<li class="story-script-empty">先在上面选一个情景</li>';
+          if (storyScriptProgress) storyScriptProgress.textContent = '0 / 0';
+          return;
+        }
+        const meIdxs = meIndexesOf(storyScene);
+        const curIdx = storyDone < meIdxs.length ? meIdxs[storyDone] : -1;
+        storyScriptList.innerHTML = storyScene.turns.map((t, i) => {
+          const isMe = t[0] === 'me';
+          const k = meIdxs.indexOf(i);
+          const cls = ['story-script-line', isMe ? 'is-me' : 'is-them'];
+          if (i === curIdx) cls.push('is-current');
+          if (k >= 0 && k < storyDone) cls.push('is-done');
+          return '<li class="' + cls.join(' ') + '" data-line="' + i + '" title="点一下听这句的发音">'
+            + '<span class="script-who">' + esc(isMe ? '我' : buddyName()) + '</span>'
+            + '<span class="script-text">' + esc(t[1]) + '</span></li>';
+        }).join('');
+        if (storyScriptProgress) storyScriptProgress.textContent = storyDone + ' / ' + meIdxs.length;
+      };
+
+      // 把这一轮摆到两个人身上：对方说我这句前面那句，我念当前这句
+      const renderStoryTurn = () => {
+        if (!storyScene) return;
+        const meIdxs = meIndexesOf(storyScene);
+        if (storyDone >= meIdxs.length) {
+          if (storyPartnerLine) { storyPartnerLine.textContent = lastThemOf(storyScene); storyPartnerLine.hidden = false; }
+          if (storySelfLine) storySelfLine.hidden = true;
+          return;
+        }
+        const meIdx = meIdxs[storyDone];
+        if (storyPartnerLine) {
+          storyPartnerLine.textContent = themBefore(storyScene, meIdx);
+          storyPartnerLine.hidden = false;
+        }
+        if (storySelfLine) {
+          storySelfLine.textContent = storyScene.turns[meIdx][1];
+          storySelfLine.hidden = false;
+        }
+      };
+
+      const setStoryMic = (s) => {
+        if (!storyMicEl) return;
+        storyMicEl.classList.toggle('is-on', s === 'idle' || s === 'speaking');
+        storyMicEl.textContent = s === 'speaking' ? '🎤 听着，说完停一下…'
+          : s === 'thinking' ? '🧠 正在认这句…'
+          : s === 'off' ? '🎤 麦克风已关'
+          : '🎤 常开 · 直接说就行';
+      };
+      const storySay = (text) => { if (storyCaption) storyCaption.textContent = text; };
+
+      /**
+       * 念一句示范（用户 m07641：照顾学习者）。
+       * 朗读期间把自己的识别静音 —— 喇叭的声音会被常开麦克风收进来，否则一按就"自动通过"。
+       * 800ms 后再恢复，避免尾音还在响的时候就被采走。
+       */
+      let storySpeakTimer = 0;
+      const speakStoryLine = (text, who = 'me') => {
+        const t = String(text ?? '').trim();
+        if (!t) return;
+        // 对方那句用对方（小美/阿伟）的音色；自己那句还是设置里的音色，形成两个声音
+        const person = who === 'them' ? buddy() : null;
+        const opts = person ? { voice: person.voice, rate: person.rate, webRate: person.webRate, pitch: person.pitch } : {};
+        try { storyVoice?.setMuted?.(true); } catch { /* ignore */ }
+        clearTimeout(storySpeakTimer);
+        Promise.resolve(app.speakText?.(t, 'zh-CN', opts)).catch(() => { /* 朗读失败不影响继续练 */ })
+          .finally(() => {
+            storySpeakTimer = setTimeout(() => { try { storyVoice?.setMuted?.(false); } catch { /* ignore */ } }, 800);
+          });
+      };
+      // 当前该念的那句（聊完了就重复最后一句）
+      const currentStoryLine = () => {
+        if (!storyScene) return '';
+        const meIdxs = meIndexesOf(storyScene);
+        if (!meIdxs.length) return '';
+        return storyScene.turns[meIdxs[Math.min(storyDone, meIdxs.length - 1)]][1];
+      };
+
+      const onStoryText = ({ text, ok, error }) => {
+        if (!storyScene || !storyScreen || storyScreen.hidden) return;
+        if (!ok) { storySay('识别服务没响应：' + (error || '未知错误')); return; }
+        if (!text) {
+          // 没听清也记一笔：这句是「该念但没念成」的，属于错题本要收的东西。
+          const line = currentStoryLine();
+          if (line) recordMistake({ mode: 'story', kind: 'sentence', text: line });
+          storySay('没听清 —— 再说一次就好，不计次数也不扣分。');
+          return;
+        }
+        const meIdxs = meIndexesOf(storyScene);
+        if (storyDone >= meIdxs.length) {
+          storySay('这段已经聊完了 —— 换个情景继续吧。');
+          return;
+        }
+        // 常开麦克风会把同一句反复认出来。去重只在「这一遍算数」之后再生效，
+        // 否则念错了下一遍会被旧文本吞掉，学员永远等不到第二次机会。
+        const nowMs = performance.now();
+        if (text === lastStoryText && nowMs - lastStoryAt < 4000) return;
+
+        const target = currentStoryLine();
+        const evidence = target ? matchSentence({ target, said: text, voiceDetected: true }) : null;
+        let stars = storyStarsFor(evidence);
+        let mercy = false;   // 连着对不上被放行：文案要如实说是保底，不能假装念对了
+
+        if (!storyAdvances(stars)) {
+          storyMissStreak += 1;
+          if (target) recordMistake({ mode: 'story', kind: 'sentence', text: target });
+          // 连着 3 遍都对不上就放行：卡在同一句比给错星更伤（本作的「不惩罚」原则）。
+          if (storyMissStreak < 3) {
+            storySay(storyStarText(stars, {
+              target, said: text,
+              missed: evidence?.missedChars, extra: evidence?.extraChars
+            }));
+            return;
+          }
+          stars = STORY_STARS.minor;
+          mercy = true;
+        }
+        storyMissStreak = 0;
+        lastStoryText = text;
+        lastStoryAt = nowMs;
+
+        storyDone += 1;
+        storyStars += stars;
+        saveStars();
+        renderStoryStars();
+        renderStoryTurn();
+        renderStoryScript();
+        renderLookGrid();
+        const tail = mercy
+          ? '这句先记进错题本，接着往下练 —— +1 颗星（先不卡在这一句）。'
+          : storyStarText(stars, {
+            target, said: text,
+            missed: evidence?.missedChars, extra: evidence?.extraChars
+          });
+        storySay(tail + (storyDone < meIdxs.length ? ' 接着念下一句。' : ' 这段聊完了，换个情景继续。'));
+        if (storyRepeat) storyRepeat.hidden = false;
+        if (storyPickMore) storyPickMore.hidden = false;
+        if (storyListen) storyListen.hidden = false;
+        syncStoryNow(storyDone);
+      };
+
+      storyScriptList?.addEventListener('click', (e) => {
+        const li = e.target.closest?.('.story-script-line');
+        if (!li || !storyScene) return;
+        const line = storyScene.turns[Number(li.dataset.line)];
+        if (!line) return;
+        speakStoryLine(line[1], line[0]);
+        storySay((line[0] === 'me' ? '你要说的：' : buddyName() + '：')
+          + '「' + line[1] + '」 —— 听一遍，再照着念。');
+      });
+
+      // 自动化/手测用：把一句话直接喂给同一条识别结果分支（不经过麦克风）。
+      // 和战斗里的 __TONE_BOSS__ 一样，只是调试入口，不影响正常玩法。
+      window.__STORY_SAY__ = (text) => onStoryText({ text: String(text ?? ''), words: [], ok: true });
+
+      /* ── 星星换外观（用户 m07068）──
+         星星是情景对话攒的，存在本地；外观只装饰舞台上的「我」，不影响玩法。 */
+      const LOOK_KEY = 'tone-boss-look';
+      const LOOKS = [
+        { id: 'none', name: '原本的样子', price: 0 },
+        { id: 'halo', name: '星环', price: 3 },
+        { id: 'moustache', name: '小胡子', price: 4 },
+        { id: 'bowtie', name: '红领结', price: 4 },
+        { id: 'shades', name: '墨镜', price: 5 },
+        { id: 'beret', name: '贝雷帽', price: 5 },
+        { id: 'bunny', name: '兔耳', price: 6 },
+        { id: 'cat', name: '猫耳', price: 6 },
+        { id: 'tophat', name: '礼帽', price: 7 },
+        { id: 'scarf', name: '红围巾', price: 8 },
+        { id: 'crown', name: '小皇冠', price: 10 }
+      ];
+      const loadLook = () => {
+        try {
+          const raw = JSON.parse(localStorage.getItem(LOOK_KEY) || '{}');
+          const owned = Array.isArray(raw.owned)
+            ? raw.owned.filter((id) => LOOKS.some((l) => l.id === id))
+            : [];
+          if (!owned.includes('none')) owned.unshift('none');
+          const equipped = LOOKS.some((l) => l.id === raw.equipped) && owned.includes(raw.equipped)
+            ? raw.equipped
+            : 'none';
+          return { owned, equipped };
+        } catch { return { owned: ['none'], equipped: 'none' }; }
+      };
+      let lookState = loadLook();
+      const saveLook = () => {
+        try { localStorage.setItem(LOOK_KEY, JSON.stringify(lookState)); } catch { /* ignore */ }
+      };
+      const applyStoryLook = () => {
+        if (storySelf) storySelf.dataset.look = lookState.equipped;
+      };
+      const renderLookGrid = () => {
+        if (!lookGrid) return;
+        if (lookStarsEl) lookStarsEl.textContent = String(storyStars);
+        lookGrid.innerHTML = LOOKS.map((l) => {
+          const owned = lookState.owned.includes(l.id);
+          const equipped = lookState.equipped === l.id;
+          const canBuy = !owned && storyStars >= l.price;
+          const label = equipped ? '已装备' : owned ? '装备' : '🌟 ' + l.price;
+          const disabled = equipped || (!owned && !canBuy);
+          return '<div class="look-item' + (equipped ? ' is-equipped' : owned ? ' is-owned' : '') + '">'
+            + '<div class="look-preview"><span class="story-actor story-self" data-look="' + l.id + '">'
+            + '<span class="story-head"></span><span class="story-body"></span></span></div>'
+            + '<div class="look-meta"><span class="look-name">' + esc(l.name) + '</span>'
+            + '<span class="look-price">' + (l.price ? '🌟 ' + l.price : '免费') + '</span>'
+            + '<button type="button" class="look-btn' + (equipped ? '' : ' is-primary') + '" data-look-id="' + l.id + '"'
+            + (disabled ? ' disabled' : '') + '>' + label + '</button></div></div>';
+        }).join('');
+      };
+      const pickLook = (id) => {
+        const item = LOOKS.find((l) => l.id === id);
+        if (!item) return;
+        if (!lookState.owned.includes(id)) {
+          if (storyStars < item.price) return;
+          storyStars -= item.price;
+          lookState.owned.push(id);
+          saveStars();
+        }
+        lookState.equipped = id;
+        saveLook();
+        applyStoryLook();
+        renderStoryStars();
+        renderLookGrid();
+      };
+      lookBtn?.addEventListener('click', () => {
+        if (!lookOverlay) return;
+        renderLookGrid();
+        lookOverlay.hidden = false;
+        // preventScroll：focus 默认会把按钮滚进视口，整张卡片会被滚到底、标题被顶出屏幕
+        lookClose?.focus?.({ preventScroll: true });
+      });
+      lookClose?.addEventListener('click', () => { if (lookOverlay) lookOverlay.hidden = true; });
+      lookGrid?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('.look-btn');
+        if (!btn || btn.disabled) return;
+        pickLook(btn.dataset.lookId);
+      });
+      applyStoryLook();
+
+      /* ── 发音错题本（用户 m08538）── */
+      const mistakesBtn = document.getElementById('mistakesBtn');
+      const mistakesBadge = document.getElementById('mistakesBadge');
+      const mistakesOverlay = document.getElementById('mistakesOverlay');
+      const mistakeTabs = document.getElementById('mistakeTabs');
+      const mistakeList = document.getElementById('mistakeList');
+      const mistakesClearBtn = document.getElementById('mistakesClear');
+      const mistakesCloseBtn = document.getElementById('mistakesClose');
+      const mistakeSlowEl = document.getElementById('mistakeSlow');
+      let mistakeTab = 'all';
+      // 慢速朗读：错题本里听标准音时整体放慢，声调轮廓更容易听出来
+      const MISTAKE_SLOW_KEY = 'tone-boss-mistake-slow';
+      let mistakeSlow = (() => {
+        try { return localStorage.getItem(MISTAKE_SLOW_KEY) === '1'; } catch { return false; }
+      })();
+      const speakSlowOpts = () => (mistakeSlow ? { rate: '-30%', webRate: 0.62 } : {});
+
+      /* ── 复习排期（m09078）──
+         错题本不是记账本：按 Leitner 排期后，到期的词会攒成「今日复习」，
+         念对一次间隔变长（1/3/7/16 天），忘了就打回今天。 */
+      const startReviewBtn = document.getElementById('startReviewBtn');
+      const startReviewBadge = document.getElementById('startReviewBadge');
+      const reviewBox = document.getElementById('mistakeReview');
+      const reviewText = document.getElementById('mistakeReviewText');
+      const reviewStartBtn = document.getElementById('mistakeReviewStart');
+      const mistakeFocus = document.getElementById('mistakeFocus');
+      // 一轮最多 10 个：一次练五十个只会让人第二天不敢打开
+      const REVIEW_BATCH = 10;
+
+      const dueIds = () => dueMistakes().map((x) => x.id).filter(Boolean);
+
+      const fmtDue = (ts) => {
+        if (!ts) return '';
+        const diff = Number(ts) - Date.now();
+        if (diff <= 0) return '现在';
+        const hours = Math.round(diff / 3600e3);
+        if (hours < 24) return hours + ' 小时后';
+        return Math.round(hours / 24) + ' 天后';
+      };
+
+      const refreshReviewEntry = () => {
+        const { due } = reviewSummary();
+        if (startReviewBtn) {
+          startReviewBtn.hidden = due === 0;
+          startReviewBtn.title = due ? '今天有 ' + due + ' 个词到期，点一下开练' : '今天没有到期的词';
+        }
+        if (startReviewBadge) {
+          startReviewBadge.hidden = due === 0;
+          startReviewBadge.textContent = due > 99 ? '99+' : String(due);
+        }
+        return due;
+      };
+
+      const startReviewRound = (ids) => {
+        const list = (Array.isArray(ids) ? ids : []).filter(Boolean).slice(0, REVIEW_BATCH);
+        if (!list.length) return 0;
+        closeMistakes();
+        const n = app.startReview?.(list) ?? 0;
+        if (!n) return 0;
+        enterGame();
+        return n;
+      };
+
+      const refreshMistakeBadge = () => {
+        const n = countMistakes().total;
+        if (mistakesBadge) {
+          mistakesBadge.hidden = n === 0;
+          mistakesBadge.textContent = n > 99 ? '99+' : String(n);
+        }
+        refreshReviewEntry();
+      };
+
+      const fmtMistakeTime = (ts) => {
+        const t = Number(ts) || 0;
+        if (!t) return '';
+        const diff = Date.now() - t;
+        if (diff < 60e3) return '刚刚';
+        if (diff < 3600e3) return Math.round(diff / 60e3) + ' 分钟前';
+        if (diff < 86400e3) return Math.round(diff / 3600e3) + ' 小时前';
+        const d = new Date(t);
+        return (d.getMonth() + 1) + '-' + String(d.getDate()).padStart(2, '0');
+      };
+
+      const renderMistakeTabs = () => {
+        if (!mistakeTabs) return;
+        const counts = countMistakes();
+        const tabs = [{ id: 'all', label: '全部' }, ...MISTAKE_MODES];
+        mistakeTabs.innerHTML = tabs.map((t) => {
+          const n = t.id === 'all' ? counts.total : (counts.byMode?.[t.id] || 0);
+          const on = t.id === mistakeTab;
+          return '<button type="button" class="mistake-tab' + (on ? ' is-on' : '') + '"'
+            + ' data-mode="' + esc(t.id) + '" role="tab" aria-selected="' + on + '">'
+            + esc(t.label) + '<span>' + n + '</span></button>';
+        }).join('');
+      };
+
+      const renderMistakeReview = () => {
+        const { due, total, nextDueAt } = reviewSummary();
+        if (reviewBox) reviewBox.hidden = due === 0;
+        if (reviewText) {
+          // 一行放得下才不用换行：卡片只有 560px 宽，「一轮最多练 N 个」写进 title
+          reviewText.textContent = due
+            ? '今天该复习 ' + due + ' 个'
+              + (total > due ? ' · 还有 ' + (total - due) + ' 个没到期' : '')
+            : (total
+              ? '今天的复习都做完了 · 下次 ' + fmtDue(nextDueAt)
+              : '还没有错题，先打一局吧');
+          reviewText.title = '一次最多练 ' + REVIEW_BATCH + ' 个，念对了间隔会变长（1/3/7/16 天）';
+        }
+        if (reviewStartBtn) reviewStartBtn.hidden = due === 0;
+        // 薄弱点：直接说「先修哪个」，而不是让学习者自己对着一列错题发愁
+        const st = mistakeStats();
+        if (mistakeFocus) {
+          if (st.weakest) {
+            mistakeFocus.hidden = false;
+            const pct = Math.round(st.weakest.share * 100);
+            mistakeFocus.innerHTML = '最该练：<b>' + esc(st.weakest.label) + '</b>（'
+              + st.weakest.count + ' 次错，占 ' + pct + '%）'
+              + ' <button type="button" class="linklike" data-focus-tag="' + esc(st.weakest.tag) + '">专练这一组</button>';
+          } else {
+            mistakeFocus.hidden = true;
+            mistakeFocus.textContent = '';
+          }
+        }
+      };
+
+      const renderMistakeList = () => {
+        if (!mistakeList) return;
+        const items = listMistakes(mistakeTab === 'all' ? null : mistakeTab);
+        if (!items.length) {
+          mistakeList.innerHTML = '<li class="mistake-empty">这一组还没有错题 —— 是好事。</li>';
+          return;
+        }
+        mistakeList.innerHTML = items.map((it) => {
+          const isWord = it.kind === 'word';
+          const head = isWord ? (it.cn || it.text || '')
+            : (it.kind === 'country' ? (it.wrongZh || '') : (it.text || ''));
+          const say = isWord ? (it.cn || '')
+            : (it.kind === 'country' ? (it.answerZh || '') : (it.text || ''));
+          const py = isWord && it.pinyin ? esc(it.pinyin) : '';
+          // tags 是机器用的 key（retroflex 之类），展示要翻成人话 —— 用户要的是「怎么改」
+          const tagKey = isWord && Array.isArray(it.tags) && it.tags[0] ? String(it.tags[0]) : '';
+          const hint = (tagKey && TONE_CONFUSION_HINTS[tagKey]) || '';
+          return '<li class="mistake-item' + (isWord ? '' : ' is-' + (it.kind || 'other')) + '">'
+            + '<div class="mistake-main">'
+            + '<div class="mistake-head"><span class="mistake-cn">' + esc(head) + '</span>'
+            + (py ? '<span class="mistake-py">' + py + '</span>' : '')
+            // 喇叭就贴在字旁边：想听哪个点哪个，不用去右边找
+            + (say ? '<button type="button" class="mistake-say" data-say="' + esc(say) + '"'
+              + ' title="听标准音" aria-label="听「' + esc(say) + '」的标准发音">🔊</button>' : '')
+            + (it.count > 1 ? '<span class="mistake-count">×' + it.count + '</span>' : '')
+            + '</div>'
+            + '<div class="mistake-sum">' + esc(mistakeSummary(it)) + '</div>'
+            + (hint ? '<div class="mistake-hint">' + esc(hint) + '</div>' : '')
+            + '<div class="mistake-meta">' + esc(modeLabel(it.mode)) + ' · ' + esc(fmtMistakeTime(it.lastAt))
+            + (() => {
+              if (!isWord || !it.id) return '';
+              const dueAt = Number(it.dueAt);
+              if (!Number.isFinite(dueAt)) return '';
+              const now = dueAt <= Date.now();
+              return '<span class="mistake-due' + (now ? ' is-now' : '') + '">'
+                + (now ? '今天该复习' : '练过再练 · ' + esc(fmtDue(dueAt))) + '</span>';
+            })()
+            + '</div>'
+            + '</div>'
+            + (isWord
+              ? '<div class="mistake-acts"><button type="button" class="ghost" data-practice="'
+                + esc(it.id) + '">去练</button></div>'
+              : '')
+            + '</li>';
+        }).join('');
+      };
+
+      const openMistakes = () => {
+        if (!mistakesOverlay) return;
+        if (mistakeSlowEl) mistakeSlowEl.checked = mistakeSlow;
+        renderMistakeTabs();
+        renderMistakeReview();
+        renderMistakeList();
+        mistakesOverlay.hidden = false;
+        // 同外观浮层：preventScroll 避免把卡片标题顶出视口
+        mistakesCloseBtn?.focus?.({ preventScroll: true });
+      };
+      const closeMistakes = () => { if (mistakesOverlay) mistakesOverlay.hidden = true; };
+
+      mistakesBtn?.addEventListener('click', openMistakes);
+      mistakesCloseBtn?.addEventListener('click', closeMistakes);
+      // 开始页的「今日复习」：有到期就直接开练，不用先进错题本
+      startReviewBtn?.addEventListener('click', () => {
+        if (!startReviewRound(dueIds())) refreshMistakeBadge();
+      });
+      reviewStartBtn?.addEventListener('click', () => startReviewRound(dueIds()));
+      // 薄弱点专项：只把同一种错因的词排进复习队列
+      mistakeFocus?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('[data-focus-tag]');
+        if (!btn) return;
+        const tag = btn.dataset.focusTag;
+        const ids = listMistakes()
+          .filter((x) => x.kind === 'word' && x.id && Array.isArray(x.tags) && x.tags[0] === tag)
+          .map((x) => x.id);
+        startReviewRound(ids);
+      });
+      mistakeTabs?.addEventListener('click', (e) => {
+        const tab = e.target.closest?.('.mistake-tab');
+        if (!tab) return;
+        mistakeTab = tab.dataset.mode || 'all';
+        renderMistakeTabs();
+        renderMistakeList();
+      });
+      mistakesClearBtn?.addEventListener('click', () => {
+        clearMistakes(mistakeTab === 'all' ? null : mistakeTab);
+        renderMistakeTabs();
+        renderMistakeList();
+        refreshMistakeBadge();
+      });
+      mistakeSlowEl?.addEventListener('change', (e) => {
+        mistakeSlow = Boolean(e.target.checked);
+        try { localStorage.setItem(MISTAKE_SLOW_KEY, mistakeSlow ? '1' : '0'); } catch { /* ignore */ }
+      });
+      mistakeList?.addEventListener('click', (e) => {
+        const say = e.target.closest?.('[data-say]');
+        if (say) { app.speakText?.(say.dataset.say, 'zh-CN', speakSlowOpts()); return; }
+        const practice = e.target.closest?.('[data-practice]');
+        if (practice?.dataset?.practice) {
+          // 去练 = 定向模式 + 锁定这个词，直接开局
+          closeMistakes();
+          app.setGuidedMode?.(true);
+          app.setGuidedWord?.(practice.dataset.practice);
+          enterGame();
+        }
+      });
+      // 任何玩法记下一次错题，角标立刻更新
+      window.addEventListener('tone-boss:mistake', refreshMistakeBadge);
+      refreshMistakeBadge();
+
+      const ensureStoryVoice = () => {
+        if (!storyVoice) {
+          storyVoice = createStoryVoice({
+            settings: loadSettings(),
+            log: (m, d) => { try { console.info('[story]', m, d ?? ''); } catch { /* ignore */ } },
+            onText: onStoryText,
+            onState: setStoryMic
+          });
+        }
+        if (storyVoice.state.running) return;
+        storyVoice.start().catch((e) => {
+          setStoryMic('off');
+          storySay('麦克风没打开：' + (e?.message || e) + '（点「再念一遍」重试）');
+        });
+      };
+
+      const storyDropdownOpen = () => storyDropdown && !storyDropdown.hidden;
+      const closeStoryDropdown = () => {
+        if (storyDropdown) storyDropdown.hidden = true;
+        storySearch?.setAttribute('aria-expanded', 'false');
+        storyActiveIndex = -1;
+      };
+      const renderStoryList = (keyword) => {
+        if (!storyDropdown) return;
+        // 选完情景后搜索框里写的是情景名，直接拿它过滤会只剩 1 条 —— 展开展示全部
+        let key = String(keyword || '').trim().toLowerCase();
+        if (key && storyScene && key === String(storyScene.name).toLowerCase()) key = '';
+        storyMatches = key
+          ? STORY_SCENES.filter((s) => s.name.toLowerCase().includes(key) || s.partner.toLowerCase().includes(key))
+          : STORY_SCENES.slice();
+        storyActiveIndex = storyMatches.length ? 0 : -1;
+        if (!storyMatches.length) {
+          storyDropdown.innerHTML = '<div class="story-option-empty">没有匹配的情景，换个词试试</div>';
+        } else {
+          storyDropdown.innerHTML = storyMatches.map((s, i) => (
+            '<button type="button" class="story-option' + (i === 0 ? ' is-active' : '') + '" role="option" data-index="' + i + '" aria-selected="' + (i === 0) + '">'
+            + '<span class="story-option-icon">' + esc(s.icon || '·') + '</span>'
+            + '<span class="story-option-name">' + esc(s.name) + '</span>'
+            + '<span class="story-option-partner">' + esc(s.partner) + '</span>'
+            + '</button>'
+          )).join('');
+        }
+        storyDropdown.hidden = false;
+        storySearch?.setAttribute('aria-expanded', 'true');
+      };
+      /**
+       * 把「现在练哪个情景、念成几句」广播给房间（用户 m08001）。
+       * 联机版不判对错、不排名：谁念成都一起推进，进度共享。
+       */
+      const syncStoryNow = (done) => {
+        if (!net.isOnline || !storyScene) return;
+        if (storyApplyingSync) return;
+        net.sync?.('story', {
+          sceneIndex: STORY_SCENES.indexOf(storyScene),
+          done: Math.max(0, Number(done) || 0),
+          by: readName()
+        });
+      };
+
+      const pickStory = (scene) => {
+        if (!scene) return;
+        storyScene = scene;
+        storyDone = 0;
+        storyMissStreak = 0;
+        if (storySearch) storySearch.value = scene.name;
+        if (storySceneName) storySceneName.textContent = (scene.icon ? scene.icon + ' ' : '') + scene.name;
+        if (storyArt) storyArt.style.backgroundImage = scene.art ? 'url("' + scene.art + '")' : '';
+        renderBuddy();
+        renderStoryTurn();
+        renderStoryScript();
+        if (storyRepeat) storyRepeat.hidden = true;
+        if (storyPickMore) storyPickMore.hidden = true;
+        if (storyListen) storyListen.hidden = false;
+        storySay('先点「🔊 先听一遍」听听标准读音，再照着左边高亮那句念，说完停一下。整句都对给 2 颗星，差一点给 1 颗。');
+        ensureStoryVoice();
+        closeStoryDropdown();
+        syncStoryNow(0);
+      };
+      const openStory = () => {
+        if (!storyScreen) return;
+        storyScreen.hidden = false;
+        if (storySearch) storySearch.value = '';
+        renderStoryStars();
+        renderStoryScript();
+        renderLookGrid();
+        if (storyListen) storyListen.hidden = !storyScene;
+        setStoryMic(storyVoice?.state?.running ? 'idle' : 'off');
+        ensureStoryVoice();
+        // 推迟一拍再展开：这次点击还会冒泡到 document 的「点外面就收起」处理器，
+        // 同步展开会被它立刻关掉（按钮不在 #storyPicker 里）。
+        setTimeout(() => {
+          if (!storyScreen || storyScreen.hidden) return;
+          renderStoryList('');
+          storySearch?.focus?.();
+        }, 0);
+      };
+      const closeStory = () => {
+        closeStoryDropdown();
+        if (storyScreen) storyScreen.hidden = true;
+        try { storyVoice?.stop(); } catch { /* ignore */ }
+      };
+
+      /** 情景对话顶部的联机小标（用户 m08001）。 */
+      const showStoryNetBadge = () => {
+        const badge = document.getElementById('storyNetBadge');
+        if (!badge) return;
+        const on = net.isOnline && Boolean(net.room);
+        badge.hidden = !on;
+        if (on) badge.textContent = '联机 · 房间 ' + (net.room.id || '----');
+      };
+
+      /**
+       * 收到队友的进度（用户 m08001）：换到同一个情景、对齐念到第几句。
+       * openIfClosed：对方刚开始练而我还停在开始页时，替我把画面打开。
+       */
+      const applyStorySync = (payload, openIfClosed) => {
+        if (!payload || typeof payload !== 'object') return;
+        const idx = Number(payload.sceneIndex);
+        const scene = Number.isInteger(idx) && idx >= 0 ? STORY_SCENES[idx] : null;
+        if (openIfClosed && (!storyScreen || storyScreen.hidden)) openStory();
+        if (!scene) return;
+        storyApplyingSync = true;
+        try {
+          if (storyScene !== scene) pickStory(scene);
+          const total = meIndexesOf(scene).length;
+          const done = Math.min(Math.max(0, Number(payload.done) || 0), total);
+          if (done !== storyDone) {
+            storyDone = done;
+            storyMissStreak = 0;   // 队友推进了，接着念的那句重新数
+            renderStoryTurn();
+            renderStoryScript();
+          }
+          if (storyListen) storyListen.hidden = false;
+          if (payload.by) {
+            storySay(done >= total
+              ? payload.by + ' 念到第 ' + done + ' / ' + total + ' 句 —— 这段聊完了，换个情景继续。'
+              : payload.by + ' 念到第 ' + done + ' / ' + total + ' 句 —— 你接着念，谁念成都算一起往前。');
+          }
+        } finally {
+          storyApplyingSync = false;
+        }
+      };
+      storyListen?.addEventListener('click', () => {
+        const text = currentStoryLine();
+        if (!text) { storySay('先在上面选一个情景。'); return; }
+        speakStoryLine(text);
+        storySay('听一遍：「' + text + '」 —— 不用着急，跟着念就行。');
+      });
+      storyRepeat?.addEventListener('click', () => {
+        if (!storyScene) return;
+        renderStoryTurn();
+        if (storyRepeat) storyRepeat.hidden = true;
+        if (storyPickMore) storyPickMore.hidden = true;
+        storySay('再念一次 —— 这次说慢一点也行。');
+        ensureStoryVoice();
+      });
+      storyPickMore?.addEventListener('click', () => {
+        storySay('换一个情景吧。');
+        renderStoryList('');
+        storySearch?.focus?.();
+      });
+      storySearch?.addEventListener('input', (e) => renderStoryList(e.target.value));
+      storySearch?.addEventListener('focus', () => { if (!storyDropdownOpen()) renderStoryList(storySearch.value); });
+      storySearch?.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { closeStoryDropdown(); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (!storyDropdownOpen()) { renderStoryList(storySearch.value); return; }
+          if (!storyMatches.length) return;
+          const step = e.key === 'ArrowDown' ? 1 : -1;
+          storyActiveIndex = (storyActiveIndex + step + storyMatches.length) % storyMatches.length;
+          [...storyDropdown.querySelectorAll('.story-option')].forEach((el, i) => {
+            el.classList.toggle('is-active', i === storyActiveIndex);
+            el.setAttribute('aria-selected', String(i === storyActiveIndex));
+          });
+          return;
+        }
+        if (e.key === 'Enter' && storyDropdownOpen() && storyActiveIndex >= 0) {
+          e.preventDefault();
+          pickStory(storyMatches[storyActiveIndex]);
+        }
+      });
+      storyDropdown?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('.story-option');
+        if (!btn) return;
+        pickStory(storyMatches[Number(btn.dataset.index)]);
+      });
+      storyToggle?.addEventListener('click', () => {
+        if (storyDropdownOpen()) closeStoryDropdown();
+        else renderStoryList(storySearch?.value || '');
+        storySearch?.focus?.();
+      });
+      document.getElementById('storyBack')?.addEventListener('click', closeStory);
+      document.addEventListener('click', (e) => {
+        if (!storyDropdownOpen()) return;
+        if (e.target.closest?.('#storyPicker')) return;
+        // 打开画面的那次点击会冒泡到这里，别把自己刚展开的列表关掉
+        if (e.target.closest?.('#onlineStoryBtn')) return;
+        closeStoryDropdown();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (storyDropdownOpen()) { closeStoryDropdown(); return; }
+        if (storyScreen && !storyScreen.hidden) { closeStory(); return; }
+        if (mapScreen && !mapScreen.hidden) { closeMap(); }
+      });
+      /* ── 地图辨析（用户 m07733）────────────────────────────────
+         中间一块世界地图幕布，左侧是目标地区的特色提示词（不出现国名）。
+         点地图上的国家 → 确认 → 镜头推近目标，参考视频里 GeoGuessr 的 zoom。 */
+      const mapScreen = document.getElementById('mapScreen');
+      const mapCanvas = document.getElementById('mapCanvas');
+      const mapHintEl = document.getElementById('mapHint');
+      const mapPickedEl = document.getElementById('mapPicked');
+      const mapResultEl = document.getElementById('mapResult');
+      const mapRoundEl = document.getElementById('mapRound');
+      const mapScoreEl = document.getElementById('mapScore');
+      const mapConfirmBtn = document.getElementById('mapConfirm');
+      const mapNextBtn = document.getElementById('mapNext');
+      const mapSpeakBtn = document.getElementById('mapSpeak');
+      const mapLangBtn = document.getElementById('mapLangBtn');
+      const mapStageEl = document.getElementById('mapStage');
+      const mapLegendEl = document.getElementById('mapLegend');
+      const mapCardEl = document.getElementById('mapCard');
+      const mapDotsEl = document.getElementById('mapDots');
+      const mapChipsEl = document.getElementById('mapChips');
+      const mapTipEl = document.getElementById('mapTip');
+      const mapLandHost = () => mapCanvas?.querySelector('.wmap-land');
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      // 大洲/海洋淡字的基准字号（CSS 不再写 font-size，交给镜头缩放统一控制）
+      const MAP_LABEL_SIZE = { 'is-ocean': 21, 'is-continent': 16, 'is-equator-label': 9 };
+
+      const MAP_VIEW_W = 1000;
+      const MAP_VIEW_H = 520;
+      let mapSvgReady = false;
+      let mapCam = { k: 1, x: 0, y: 0 };
+      let mapCamAnim = 0;
+      let mapQueue = [];
+      let mapIndex = 0;
+      let mapScore = 0;
+      let mapQuestion = null;
+      let mapPicked = null;
+      let mapRevealed = false;
+      let mapLang = 'zh';
+      let mapApplyingSync = false;  // 正在回放队友的同步，别再广播回去
+
+      /* ── 积分与兑换（用户 m08459）──
+         地图答对一题 +100 分，攒够 500 可以换 2 颗星；星星是情景对话那套余额
+         （STAR_KEY），换完就能直接买外观，两个玩法的进度是同一条。 */
+      const MAP_POINTS_KEY = 'tone-boss-map-points';
+      const MAP_EXCHANGE_COST = 500;
+      const MAP_EXCHANGE_REWARD = 2;
+      const mapPointsEl = document.getElementById('mapPoints');
+      const mapPointsNoteEl = document.getElementById('mapPointsNote');
+      const mapPointsFillEl = document.getElementById('mapPointsFill');
+      const mapExchangeBtn = document.getElementById('mapExchangeBtn');
+      let mapPoints = loadMapPoints();
+
+      function loadMapPoints() {
+        try {
+          const n = parseInt(localStorage.getItem(MAP_POINTS_KEY) || '0', 10);
+          return Number.isFinite(n) && n > 0 ? n : 0;
+        } catch { return 0; }
+      }
+      function saveMapPoints() {
+        try { localStorage.setItem(MAP_POINTS_KEY, String(mapPoints)); } catch { /* 隐私模式下忽略 */ }
+      }
+      function renderMapExchange(note) {
+        if (mapPointsEl) mapPointsEl.textContent = '🌟 可用积分 ' + mapPoints;
+        const short = Math.max(0, MAP_EXCHANGE_COST - mapPoints);
+        if (mapPointsNoteEl) {
+          mapPointsNoteEl.textContent = note
+            || (short > 0 ? '还差 ' + short + ' 分' : '可以换 ' + MAP_EXCHANGE_REWARD + ' 颗星了');
+        }
+        if (mapPointsFillEl) {
+          mapPointsFillEl.style.width = Math.min(100, (mapPoints / MAP_EXCHANGE_COST) * 100) + '%';
+        }
+        if (mapExchangeBtn) {
+          mapExchangeBtn.disabled = mapPoints < MAP_EXCHANGE_COST;
+          mapExchangeBtn.textContent = '用 ' + MAP_EXCHANGE_COST + ' 分换 ' + MAP_EXCHANGE_REWARD + ' 颗星';
+        }
+      }
+      function exchangeMapPoints() {
+        if (mapPoints < MAP_EXCHANGE_COST) return;
+        mapPoints -= MAP_EXCHANGE_COST;
+        storyStars += MAP_EXCHANGE_REWARD;
+        saveStars();
+        renderStoryStars();
+        saveMapPoints();
+        renderMapExchange('换好了：+' + MAP_EXCHANGE_REWARD + ' 颗星，现在共 ' + storyStars + ' 颗');
+      }
+
+      /**
+       * 经纬度 → SVG 坐标，必须和 tools/make-world-map.py 的 project() 完全一致：
+       * Mercator、LAT_MIN/-58 ~ LAT_MAX/80、画布 1000x520。答错时靠它画「你选的→答案」虚线。
+       */
+      function mapProject(lat, lon) {
+        const LAT_MIN = -58, LAT_MAX = 80;
+        const merc = (v) => {
+          const r = (Math.max(LAT_MIN, Math.min(LAT_MAX, v)) * Math.PI) / 180;
+          return Math.log(Math.tan(Math.PI / 4 + r / 2));
+        };
+        const yMax = merc(LAT_MAX), yMin = merc(LAT_MIN);
+        return [
+          ((lon + 180) / 360) * MAP_VIEW_W,
+          ((yMax - merc(lat)) / (yMax - yMin)) * MAP_VIEW_H,
+        ];
+      }
+
+      function mapLinkLayer() {
+        const cam = mapCanvas?.querySelector('.wmap-cam');
+        if (!cam) return null;
+        let g = cam.querySelector('.wmap-links');
+        if (!g) {
+          g = document.createElementNS(SVG_NS, 'g');
+          g.setAttribute('class', 'wmap-links');
+          cam.appendChild(g);
+        }
+        return g;
+      }
+
+      function clearMapLink() {
+        const g = mapCanvas?.querySelector('.wmap-links');
+        if (g) g.textContent = '';
+      }
+
+      /** 答错时把「你选的」和「正确答案」用虚线连起来，中点写距离 —— 比一句文字更直观 */
+      function drawMapLink(fromId, toId, km) {
+        const g = mapLinkLayer();
+        const a = countryCenter(fromId);
+        const b = countryCenter(toId);
+        if (!g || !a || !b) return;
+        g.textContent = '';
+        const [x1, y1] = mapProject(a[0], a[1]);
+        const [x2, y2] = mapProject(b[0], b[1]);
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', x1.toFixed(1));
+        line.setAttribute('y1', y1.toFixed(1));
+        line.setAttribute('x2', x2.toFixed(1));
+        line.setAttribute('y2', y2.toFixed(1));
+        line.setAttribute('class', 'wmap-link');
+        g.appendChild(line);
+        for (const [x, y] of [[x1, y1], [x2, y2]]) {
+          const dot = document.createElementNS(SVG_NS, 'circle');
+          dot.setAttribute('cx', x.toFixed(1));
+          dot.setAttribute('cy', y.toFixed(1));
+          dot.setAttribute('r', '6');
+          dot.setAttribute('class', 'wmap-link-dot');
+          g.appendChild(dot);
+        }
+        if (km) {
+          const label = document.createElementNS(SVG_NS, 'text');
+          label.setAttribute('x', ((x1 + x2) / 2).toFixed(1));
+          label.setAttribute('y', ((y1 + y2) / 2 - 8).toFixed(1));
+          label.setAttribute('text-anchor', 'middle');
+          label.setAttribute('class', 'wmap-link-km');
+          label.textContent = formatKm(km);
+          g.appendChild(label);
+        }
+      }
+
+      /** 答完的小档案：国旗 + 中英名 + 大洲。答案永远是正确答案，不是玩家选的那个 */
+      function renderMapCard(country) {
+        if (!mapCardEl) return;
+        if (!country) { mapCardEl.hidden = true; return; }
+        const meta = countryMeta(country.id);
+        mapCardEl.hidden = false;
+        mapCardEl.innerHTML = ''
+          + '<span class="map-card-flag" aria-hidden="true">' + (meta?.code || '··') + '</span>'
+          + '<span class="map-card-body">'
+          + '<span class="map-card-name">' + country.zh + '</span>'
+          + '<span class="map-card-en">' + country.en + '</span>'
+          + '<span class="map-card-cont">' + (mapLang === 'en' ? (meta?.continentEn || '') : (meta?.continentZh || '')) + '</span>'
+          + '</span>';
+      }
+
+      let mapHistory = [];
+      function renderMapDots() {
+        if (!mapDotsEl) return;
+        mapDotsEl.innerHTML = mapHistory.map((ok, i) => ''
+          + '<span class="map-dot ' + (ok ? 'is-ok' : 'is-bad') + '" title="第 ' + (i + 1) + ' 题 ' + (ok ? '答对' : '答错') + '">'
+          + (ok ? '✓' : '✕') + '</span>').join('');
+      }
+
+      function mapCamApply() {
+        const cam = mapCanvas?.querySelector('.wmap-cam');
+        if (!cam) return;
+        cam.setAttribute(
+          'transform',
+          'translate(' + mapCam.x.toFixed(2) + ' ' + mapCam.y.toFixed(2) + ') scale(' + mapCam.k.toFixed(4) + ')'
+        );
+        const labels = cam.querySelector('.wmap-labels');
+        if (labels) {
+          const k = Math.max(1, mapCam.k);
+          for (const t of labels.children) {
+            const base = Number(t.dataset.baseSize || 0);
+            if (base) t.setAttribute('font-size', (base / k).toFixed(2));
+          }
+        }
+      }
+      function mapCamTo(k, cx, cy) {
+        const kk = Math.max(1, Math.min(14, k));
+        return { k: kk, x: MAP_VIEW_W / 2 - cx * kk, y: MAP_VIEW_H / 2 - cy * kk };
+      }
+      function mapCamAnimate(to, ms = 900) {
+        if (mapCamAnim) cancelAnimationFrame(mapCamAnim);
+        const from = { ...mapCam };
+        const t0 = performance.now();
+        const step = (now) => {
+          const p = Math.min(1, (now - t0) / ms);
+          const e = 1 - Math.pow(1 - p, 3);
+          mapCam = {
+            k: from.k + (to.k - from.k) * e,
+            x: from.x + (to.x - from.x) * e,
+            y: from.y + (to.y - from.y) * e,
+          };
+          mapCamApply();
+          mapCamAnim = p < 1 ? requestAnimationFrame(step) : 0;
+        };
+        mapCamAnim = requestAnimationFrame(step);
+      }
+      function mapZoomBy(factor) {
+        const k2 = Math.max(1, Math.min(14, mapCam.k * factor));
+        const cx = (MAP_VIEW_W / 2 - mapCam.x) / mapCam.k;
+        const cy = (MAP_VIEW_H / 2 - mapCam.y) / mapCam.k;
+        mapCamAnimate(mapCamTo(k2, cx, cy), 260);
+      }
+
+      async function ensureMapSvg() {
+        if (mapSvgReady || !mapCanvas) return mapSvgReady;
+        try {
+          const res = await fetch('assets/world-map.svg');
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const text = await res.text();
+          const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+          const svg = doc.documentElement;
+          if (!svg || String(svg.nodeName).toLowerCase() !== 'svg') throw new Error('SVG 解析失败');
+          // 经纬网和陆地一起塞进 <g class="wmap-cam">：缩放时一起动，画面才像「镜头」
+          const cam = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          cam.setAttribute('class', 'wmap-cam');
+          const grat = svg.querySelector('.wmap-graticule');
+          const land = svg.querySelector('.wmap-land');
+          if (grat) cam.appendChild(grat);
+          if (land) cam.appendChild(land);
+          // 大洲/海洋的淡字也必须进 cam：留在 svg 根层的话，镜头一推近标签就飘在原地
+          const labels = svg.querySelector('.wmap-labels');
+          if (labels) {
+            // 字号记在 dataset 里：镜头放大时按 k 反向缩放，不然 k=3 会把 21px 的海洋名撑成 63px
+            for (const t of labels.children) {
+              const cls = [...(t.classList ?? [])].find((n) => MAP_LABEL_SIZE[n]);
+              const base = MAP_LABEL_SIZE[cls] || 12;
+              t.dataset.baseSize = String(base);
+              t.setAttribute('font-size', String(base));
+            }
+            cam.appendChild(labels);
+          }
+          svg.appendChild(cam);
+          mapCanvas.appendChild(svg);
+          // 候选国点亮（28 个），其他国家保持暗色 —— 也是「能点哪里」的提示
+          for (const p of svg.querySelectorAll('path[data-name]')) {
+            if (findCountry(p.dataset.name)) p.classList.add('is-candidate');
+          }
+          land?.addEventListener('click', onMapLandClick);
+          // 悬停报国名：28 个候选给中英文，其他国家给 SVG 里的英文名（用户 m08269）
+          land?.addEventListener('pointermove', (e) => {
+            if (!mapTipEl) return;
+            const path = e.target.closest?.('path[data-name]');
+            if (!path) { mapTipEl.hidden = true; return; }
+            const c = findCountry(path.dataset.name);
+            mapTipEl.textContent = c
+              ? (mapLang === 'en' ? c.en + ' · ' + c.zh : c.zh + ' · ' + c.en)
+              : path.dataset.name;
+            mapTipEl.hidden = false;
+            const box = mapStageEl?.getBoundingClientRect();
+            if (box) {
+              // 夹在幕布里：贴着右边缘时气泡会跑出去被 overflow 裁掉
+              const maxLeft = box.width - mapTipEl.offsetWidth - 8;
+              const left = Math.max(8, Math.min(maxLeft, e.clientX - box.left + 14));
+              mapTipEl.style.left = Math.round(left) + 'px';
+              mapTipEl.style.top = Math.round(e.clientY - box.top + 12) + 'px';
+            }
+          });
+          land?.addEventListener('pointerleave', () => { if (mapTipEl) mapTipEl.hidden = true; });
+          mapCamApply();
+          mapSvgReady = true;
+        } catch (err) {
+          if (mapHintEl) mapHintEl.textContent = '地图没加载出来：' + (err?.message ?? err) + '（刷新试试）';
+          console.warn('[map] 世界地图加载失败', err);
+        }
+        return mapSvgReady;
+      }
+
+      /** 选中一个国家：地图上点亮 + 左侧文案 + 候选一览同步高亮 */
+      function selectMapCountry(id) {
+        if (mapRevealed || !id) return;
+        mapPicked = id;
+        const land = mapLandHost();
+        land?.querySelectorAll('path.is-picked').forEach((p) => p.classList.remove('is-picked'));
+        land?.querySelector('path[data-name="' + CSS.escape(id) + '"]')?.classList.add('is-picked');
+        const c = findCountry(id);
+        mapPickedEl.classList.add('is-set');
+        mapPickedEl.textContent = mapLang === 'en'
+          ? 'You picked: ' + (c ? c.en : id)
+          : '你选了：' + (c ? c.zh : id) + (c ? '' : '（不在候选地区里）');
+        if (mapConfirmBtn) mapConfirmBtn.disabled = false;
+        renderMapChips();
+      }
+
+      function onMapLandClick(e) {
+        if (mapRevealed) return;
+        const path = e.target.closest?.('path[data-name]');
+        if (!path) return;
+        selectMapCountry(path.dataset.name);
+      }
+
+      /**
+       * 候选一览按「洲」粗分组（东亚/东南亚/南亚都算亚洲），5 组就够，不然 16 个细分区
+       * 会把左边撑成一条长长的清单。细分区仍然在小档案里显示。
+       */
+      const MAP_CONTINENT_ORDER = ['亚洲', '欧洲', '非洲', '美洲', '大洋洲', '其他'];
+      function mapBroadContinent(meta) {
+        const z = meta?.continentZh || '';
+        if (/亚/.test(z)) return '亚洲';
+        if (/欧/.test(z)) return '欧洲';
+        if (/非/.test(z)) return '非洲';
+        if (/美/.test(z)) return '美洲';
+        if (/大洋洲/.test(z)) return '大洋洲';
+        return '其他';
+      }
+
+      function renderMapChips() {
+        if (!mapChipsEl) return;
+        const groups = new Map();
+        for (const country of MAP_COUNTRIES) {
+          const g = mapBroadContinent(countryMeta(country.id));
+          if (!groups.has(g)) groups.set(g, []);
+          groups.get(g).push(country);
+        }
+        const order = MAP_CONTINENT_ORDER.filter((g) => groups.has(g));
+        mapChipsEl.hidden = false;
+        mapChipsEl.innerHTML = order.map((g) => ''
+          + '<div class="map-chip-row"><span class="map-chip-group">' + g + '</span>'
+          + groups.get(g).map((country) => ''
+            + '<button type="button" class="map-chip' + (country.id === mapPicked ? ' is-on' : '') + '"'
+            + ' data-id="' + country.id + '">' + country.zh + '</button>').join('')
+          + '</div>').join('');
+      }
+
+      function mapPickedText() {
+        return mapLang === 'en'
+          ? 'Nothing picked yet — tap a country on the map.'
+          : '还没选地区 —— 在地图上点一个国家';
+      }
+
+      /** 联机小标：平时显示房间号，有人答完就顺手报一句（用户 m08001）。 */
+      function setMapNetText(text) {
+        const badge = document.getElementById('mapNetBadge');
+        if (!badge) return;
+        if (!net.isOnline || !net.room) { badge.hidden = true; return; }
+        badge.hidden = false;
+        badge.textContent = text || ('联机 · 房间 ' + (net.room.id || '----'));
+      }
+
+      /**
+       * 广播当前题目。题目推进由房主说了算，避免两边同时点「下一题」打起来；
+       * last 是刚答完的一手（谁、对不对、差多远），别人屏幕能看到。
+       */
+      function syncMapNow(last = null) {
+        if (!net.isOnline || mapApplyingSync || !mapQuestion) return;
+        net.sync?.('map', {
+          targetId: mapQuestion.id,
+          round: mapIndex + 1,
+          score: mapScore,
+          last: last || null
+        });
+      }
+
+      /** 收到队友的题目/答题结果：换到同一题，或者只报一句结果。 */
+      async function applyMapSync(payload, openIfClosed) {
+        if (!payload || typeof payload !== 'object') return;
+        if (openIfClosed && (!mapScreen || mapScreen.hidden)) await openMap();
+        if (!mapScreen || mapScreen.hidden) return;
+        mapApplyingSync = true;
+        try {
+          const id = String(payload.targetId || '');
+          const cur = mapQuestion?.id ?? '';
+          // 只在换了题时才重画；同一题只更新一下小标，不然会把刚揭晓的答案擦掉。
+          // 「第几题」是共享的，按房主的 round 对齐 —— 不要在自己队列里找位置，
+          // 两边随机出的队列顺序不同，找位置会让题号对不上。
+          if (id && id !== cur && findCountry(id)) {
+            const round = Math.max(1, Number(payload.round) || (mapIndex + 1));
+            const wantAt = round - 1;
+            mapQueue[wantAt] = findCountry(id);
+            mapIndex = wantAt;
+            showMapQuestion();
+          }
+          const last = payload.last;
+          if (last && last.by) {
+            setMapNetText(last.by + (last.right
+              ? ' 答对了'
+              : ' 选了' + (findCountry(last.countryId)?.zh || last.countryId)
+                + (last.km ? '（差 ' + formatKm(last.km) + '）' : '')));
+          } else {
+            setMapNetText('');
+          }
+        } finally {
+          mapApplyingSync = false;
+        }
+      }
+
+      function showMapQuestion() {
+        mapRevealed = false;
+        mapPicked = null;
+        clearMapLink();
+        renderMapCard(null);
+        renderMapChips();
+        if (mapTipEl) mapTipEl.hidden = true;
+        mapQuestion = mapQueue[mapIndex] ?? null;
+        if (!mapQuestion) {
+          mapQueue = buildQuestionQueue();
+          mapIndex = 0;
+          mapQuestion = mapQueue[0];
+        }
+        if (mapRoundEl) mapRoundEl.textContent = '第 ' + (mapIndex + 1) + ' 题';
+        if (mapScoreEl) mapScoreEl.textContent = '得分 ' + mapScore;
+        if (mapHintEl) mapHintEl.textContent = mapLang === 'en' ? mapQuestion.hintEn : mapQuestion.hintZh;
+        if (mapLangBtn) {
+          mapLangBtn.textContent = mapLang === 'en' ? 'EN / 中文' : '中文 / EN';
+          mapLangBtn.classList.toggle('is-en', mapLang === 'en');
+        }
+        mapPickedEl?.classList.remove('is-set');
+        if (mapPickedEl) mapPickedEl.textContent = mapPickedText();
+        if (mapConfirmBtn) { mapConfirmBtn.hidden = false; mapConfirmBtn.disabled = true; }
+        if (mapNextBtn) {
+          mapNextBtn.hidden = true;
+          mapNextBtn.disabled = false;
+          mapNextBtn.textContent = '下一题';
+        }
+        if (mapResultEl) mapResultEl.hidden = true;
+        if (mapLegendEl) {
+          mapLegendEl.textContent = mapLang === 'en'
+            ? 'Lit countries are the 28 candidates · tap one to answer'
+            : '点亮的是候选地区 · 点一下选中';
+        }
+        const land = mapLandHost();
+        if (land) {
+          land.classList.remove('is-locked');
+          land.querySelectorAll('path').forEach((p) => p.classList.remove('is-picked', 'is-target', 'is-wrong'));
+        }
+        mapCamAnimate({ k: 1, x: 0, y: 0 }, 480);
+        // 房主出题后广播；回放同步时 mapApplyingSync 为 true，不会打转
+        if (net.isOnline && net.isHost) syncMapNow();
+      }
+
+      function revealMapAnswer() {
+        if (mapRevealed || !mapQuestion || !mapPicked) return;
+        mapRevealed = true;
+        const targetId = mapQuestion.id;
+        const land = mapLandHost();
+        land?.classList.add('is-locked');
+        const right = mapPicked === targetId;
+        if (right) {
+          mapScore += 100;
+          mapPoints += 100;
+          saveMapPoints();
+          renderMapExchange();
+        }
+        if (mapScoreEl) mapScoreEl.textContent = '得分 ' + mapScore;
+        const targetPath = land?.querySelector('path[data-name="' + CSS.escape(targetId) + '"]');
+        targetPath?.classList.add('is-target');
+        if (!right) {
+          land?.querySelector('path[data-name="' + CSS.escape(mapPicked) + '"]')?.classList.add('is-wrong');
+          // 地图答错不进错题本（用户 m09279）：错题本只收发音相关的问题，
+          // 地理题混进去会稀释「我今天该练哪几个字」。
+        }
+        const km = right ? 0 : distanceKm(countryCenter(targetId), countryCenter(mapPicked));
+        if (mapResultEl) {
+          mapResultEl.hidden = false;
+          mapResultEl.className = 'map-result ' + (right ? 'is-right' : 'is-wrong');
+          if (mapLang === 'en') {
+            mapResultEl.innerHTML = right
+              ? '<b>Correct!</b> This is ' + mapQuestion.en + '.'
+              : '<b>Close.</b> The answer is ' + mapQuestion.en + '.'
+                + (km ? ' You were ' + km.toLocaleString('en-US') + ' km away.' : '');
+          } else {
+            mapResultEl.innerHTML = right
+              ? '<b>答对了！</b>这里就是' + mapQuestion.zh + '。'
+              : '<b>差一点。</b>正确答案是' + mapQuestion.zh + '（' + mapQuestion.en + '）'
+                + (km ? '，你选的地方离它 ' + formatKm(km) + '。' : '。');
+          }
+        }
+        mapHistory.push(right);
+        renderMapDots();
+        renderMapCard(mapQuestion);
+        if (!right) drawMapLink(mapPicked, targetId, km);
+        if (mapConfirmBtn) mapConfirmBtn.hidden = true;
+        if (mapNextBtn) mapNextBtn.hidden = false;
+        // 镜头推近目标：bbox 的 2.6 倍刚好把国家放中间，还留得下周边做参照
+        let cam = null;
+        if (targetPath) {
+          const b = targetPath.getBBox();
+          const k = Math.max(1.5, Math.min(9, Math.min(MAP_VIEW_W / (b.width * 2.6), MAP_VIEW_H / (b.height * 2.6))));
+          cam = mapCamTo(k, b.x + b.width / 2, b.y + b.height / 2);
+        }
+        // 答错时，选中的国家常常在镜头外（比如选加拿大、答案是南非），
+        // 图例要提前说清楚，不然玩家找不到那个红块会以为没标出来。
+        let pickedOffscreen = false;
+        if (!right && cam && targetPath) {
+          const pickedPath = land?.querySelector('path[data-name="' + CSS.escape(mapPicked) + '"]');
+          if (pickedPath) {
+            const pb = pickedPath.getBBox();
+            const halfW = MAP_VIEW_W / 2 / cam.k;
+            const halfH = MAP_VIEW_H / 2 / cam.k;
+            const cx = (MAP_VIEW_W / 2 - cam.x) / cam.k;
+            const cy = (MAP_VIEW_H / 2 - cam.y) / cam.k;
+            const px = pb.x + pb.width / 2;
+            const py = pb.y + pb.height / 2;
+            pickedOffscreen = Math.abs(px - cx) > halfW || Math.abs(py - cy) > halfH;
+          }
+        }
+        if (mapLegendEl) {
+          const pickedZh = findCountry(mapPicked)?.zh || mapPicked;
+          const pickedEn = findCountry(mapPicked)?.en || mapPicked;
+          if (right) {
+            mapLegendEl.textContent = mapLang === 'en'
+              ? 'Green = the answer'
+              : '绿色就是正确答案';
+          } else if (pickedOffscreen) {
+            mapLegendEl.textContent = mapLang === 'en'
+              ? 'Green = the answer · ' + pickedEn + ' is off-screen'
+              : '绿色是正确答案 · ' + pickedZh + ' 在视野外';
+          } else {
+            mapLegendEl.textContent = mapLang === 'en'
+              ? 'Green = the answer · red = what you picked'
+              : '绿色是正确答案 · 红色是你选的地方';
+          }
+        }
+        if (cam) mapCamAnimate(cam, 950);
+        // 联机：把这一手的结果告诉别人；非房主等房主出下一题
+        if (net.isOnline) {
+          syncMapNow({ by: readName(), right, countryId: mapPicked, km });
+          if (!net.isHost && mapNextBtn) {
+            mapNextBtn.textContent = '等房主出下一题…';
+            mapNextBtn.disabled = true;
+          }
+        }
+      }
+
+      function nextMapQuestion() {
+        mapIndex += 1;
+        if (mapIndex >= mapQueue.length) {
+          mapQueue = buildQuestionQueue();
+          mapIndex = 0;
+        }
+        showMapQuestion();
+      }
+
+      async function openMap() {
+        if (!mapScreen) return;
+        mapScreen.hidden = false;
+        mapIndex = 0;
+        mapScore = 0;
+        mapHistory = [];
+        renderMapDots();
+        renderMapExchange();
+        mapQueue = buildQuestionQueue();
+        const ok = await ensureMapSvg();
+        if (!ok) return;
+        showMapQuestion();
+      }
+      function closeMap() {
+        if (mapScreen) mapScreen.hidden = true;
+        if (mapCamAnim) { cancelAnimationFrame(mapCamAnim); mapCamAnim = 0; }
+        try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* ignore */ }
+      }
+
+      mapConfirmBtn?.addEventListener('click', revealMapAnswer);
+      mapNextBtn?.addEventListener('click', nextMapQuestion);
+      mapExchangeBtn?.addEventListener('click', exchangeMapPoints);
+      document.getElementById('mapBack')?.addEventListener('click', closeMap);
+      mapSpeakBtn?.addEventListener('click', () => {
+        if (!mapQuestion) return;
+        const text = mapLang === 'en' ? mapQuestion.hintEn : mapQuestion.hintZh;
+        app.speakText?.(text, mapLang === 'en' ? 'en-US' : 'zh-CN');
+      });
+      mapLangBtn?.addEventListener('click', () => {
+        mapLang = mapLang === 'zh' ? 'en' : 'zh';
+        if (mapLangBtn) {
+          mapLangBtn.textContent = mapLang === 'en' ? 'EN / 中文' : '中文 / EN';
+          mapLangBtn.classList.toggle('is-en', mapLang === 'en');
+        }
+        if (!mapQuestion) return;
+        if (mapHintEl) mapHintEl.textContent = mapLang === 'en' ? mapQuestion.hintEn : mapQuestion.hintZh;
+        if (!mapPicked) {
+          if (mapPickedEl) mapPickedEl.textContent = mapPickedText();
+        } else {
+          const c = findCountry(mapPicked);
+          mapPickedEl.textContent = mapLang === 'en'
+            ? 'You picked: ' + (c ? c.en : mapPicked)
+            : '你选了：' + (c ? c.zh : mapPicked) + (c ? '' : '（不在候选地区里）');
+        }
+      });
+      // 调试/冒烟用：读到当前题目就能精确点中目标国
+      window.__MAP_QUIZ__ = {
+        state: () => ({ question: mapQuestion, picked: mapPicked, revealed: mapRevealed, cam: { ...mapCam }, score: mapScore }),
+        pathOf: (name) => mapLandHost()?.querySelector('path[data-name="' + CSS.escape(name) + '"]') ?? null,
+        pick: (name) => {
+          const p = mapLandHost()?.querySelector('path[data-name="' + CSS.escape(name) + '"]');
+          p?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        },
+        confirm: revealMapAnswer,
+        next: nextMapQuestion,
+      };
+      mapChipsEl?.addEventListener('click', (e) => {
+        const chip = e.target.closest?.('.map-chip');
+        if (!chip) return;
+        selectMapCountry(chip.dataset.id);
+      });
+      document.getElementById('mapZoomIn')?.addEventListener('click', () => mapZoomBy(1.5));
+      document.getElementById('mapZoomOut')?.addEventListener('click', () => mapZoomBy(1 / 1.5));
+      document.getElementById('mapZoomFit')?.addEventListener('click', () => mapCamAnimate({ k: 1, x: 0, y: 0 }, 420));
+      // 滚轮缩放：鼠标停在地图幕布上时生效
+      mapStageEl?.addEventListener('wheel', (e) => {
+        if (!mapScreen || mapScreen.hidden) return;
+        e.preventDefault();
+        mapZoomBy(e.deltaY < 0 ? 1.18 : 1 / 1.18);
+      }, { passive: false });
+
+
+      const readName = () => (onlineName?.value || '').trim().slice(0, 12) || '玩家';
+
+      onlineCreateBtn?.addEventListener('click', async () => {
+        onlineCreateBtn.disabled = true;
+        onlineCreateBtn.textContent = '创建中…';
+        try {
+          const baseUrl = (onlineBase?.value || '').trim();
+          if (baseUrl) net.setBase(baseUrl);
+          const data = await net.create(readName(), onlineMode);
+          installOnlineHook();
+          showRoomView(data.room);
+        } catch (err) {
+          onlineTip.textContent = '创建失败：' + (err?.message || err);
+        } finally {
+          onlineCreateBtn.disabled = false;
+          onlineCreateBtn.textContent = '创建房间';
+        }
+      });
+
+      onlineJoinBtn?.addEventListener('click', async () => {
+        onlineJoinBtn.disabled = true;
+        onlineJoinBtn.textContent = '加入中…';
+        try {
+          const baseUrl = (onlineBase?.value || '').trim();
+          if (baseUrl) net.setBase(baseUrl);
+          const data = await net.join(onlineCode?.value, readName());
+          installOnlineHook();
+          showRoomView(data.room);
+        } catch (err) {
+          onlineTip.textContent = '加入失败：' + (err?.message || err);
+        } finally {
+          onlineJoinBtn.disabled = false;
+          onlineJoinBtn.textContent = '加入';
+        }
+      });
+      onlineCode?.addEventListener('keydown', (e) => { if (e.key === 'Enter') onlineJoinBtn?.click(); });
+
+      // 联机换词池（用户 m09577）：红弹幕上只写一个字，所以只取单字词；
+      // 洗牌后传 200 个给服务器，够一局换十几次还不重样。
+      const coopWordPool = () => {
+        const pool = [];
+        for (const w of vocabPool({ system: 'hsk2' })) {
+          if (w?.cn && w.cn.length === 1) pool.push(w.cn);
+        }
+        for (let i = pool.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+        }
+        return pool.slice(0, 200);
+      };
+
+      // 房主点开始：先本地开局拿到这道题，再把题广播出去，其他人锁到同一个词。
+      // 情景对话 / 地图辨析没有「题目」可发，只发一个开始信号，让所有人进画面自己同步。
+      onlineStart?.addEventListener('click', async () => {
+        if (!net.isHost) return;
+        const mode = net.room?.mode || onlineMode || 'coop';
+        onlineStart.disabled = true;
+        onlineStart.textContent = '正在开始…';
+        if (mode !== 'coop') {
+          try {
+            await net.start('');
+            closeOnline();
+          } catch (err) {
+            onlineStart.disabled = false;
+            onlineStart.textContent = '重新开始';
+            onlineTip.textContent = '开始失败：' + (err?.message || err);
+          }
+          return;
+        }
+        enterGame();
+        let word = app.getWord?.() ?? null;
+        for (let i = 0; i < 40 && !word; i += 1) {
+          await new Promise((r) => setTimeout(r, 100));
+          word = app.getWord?.() ?? null;
+        }
+        if (!word) {
+          onlineStart.disabled = false;
+          onlineStart.textContent = '重新开始';
+          onlineTip.textContent = '没等到题目，再点一次试试。';
+          return;
+        }
+        try {
+          // 联机只练单字：红弹幕上写的就是第一个字，取首字才不会两边对不上
+          await net.start(String(word).slice(0, 1), coopWordPool());
+          closeOnline();
+        } catch (err) {
+          onlineStart.disabled = false;
+          onlineStart.textContent = '重新开始';
+          onlineTip.textContent = '开始失败：' + (err?.message || err);
+        }
+      });
+
+      document.getElementById('onlineLeave')?.addEventListener('click', async () => {
+        await net.leave();
+        // 退出房间要摘钩子 + 切回横版，否则下次单人开局的布局还停在竖版
+        selfSeeded = false;
+        app.setOnlineHook?.(null);
+        app.resetLayout?.();
+        if (onlineEntry) onlineEntry.hidden = false;
+        if (onlineRoom) onlineRoom.hidden = true;
+        onlineTip.textContent = '已离开房间。';
+      });
+      document.getElementById('onlineClose')?.addEventListener('click', closeOnline);
+
+      // ── 联机救援 ──────────────────────────────────────────────
+      // 队友倒下 → 左侧弹出几个「和目标字读音或意思相近」的字，
+      // 念出任一即救起（常开麦克风）；不方便说话也可以点字兜底。
+      let rescueTarget = null;
+      let rescueTimer = 0;
+      const rescueCard = document.getElementById('rescueCard');
+      const rescueName = document.getElementById('rescueName');
+      const rescueChars = document.getElementById('rescueChars');
+      const rescueTip = document.getElementById('rescueTip');
+      let hskRows = null;
+      const loadHskRows = async () => {
+        if (hskRows) return hskRows;
+        try {
+          const mod = await import('./src/data/hsk2-vocab.js?v=20261128-1400');
+          hskRows = mod.HSK2_VOCAB ?? [];
+        } catch { hskRows = []; }
+        return hskRows;
+      };
+      // 候选规则在 core/rescue.js（纯函数，Node 测试直接跑它，不用起浏览器）
+      const { buildRescueCandidates } = await import('./src/core/rescue.js?v=20261125-2130');
+
+      const closeRescue = () => {
+        rescueTarget = null;
+        clearTimeout(rescueTimer);
+        if (rescueCard) rescueCard.hidden = true;
+        app.setRescueHook?.(null);
+      };
+
+      const openRescue = async (player) => {
+        if (!player || player.id === net.playerId) return;
+        if (rescueTarget === player.id) return;
+        const targetWord = app.getWord?.() || net.room?.targetWord || '';
+        const chars = buildRescueCandidates(targetWord, await loadHskRows());
+        rescueTarget = player.id;
+        if (rescueName) rescueName.textContent = player.name || '队友';
+        if (rescueChars) rescueChars.innerHTML = chars.map((c) => '<span class="rescue-char">' + esc(c) + '</span>').join('');
+        if (rescueTip) rescueTip.textContent = '念出下面任意一个字，把他扶起来（也可以点它）';
+        if (rescueCard) rescueCard.hidden = false;
+        app.setRescueHook?.({
+          name: player.name || '队友',
+          candidates: chars,
+          onRevive: () => {
+            net.down(false, player.id).catch((e) => console.info('[net] 救援上报失败', e?.message));
+            closeRescue();
+          }
+        });
+        // 倒地的人也可能直接回开始页了，弹窗别挂一整天
+        rescueTimer = setTimeout(() => { if (rescueTarget === player.id) closeRescue(); }, 60000);
+      };
+
+      // 点字兜底：麦克风没权限、环境吵的时候也能救
+      rescueChars?.addEventListener('click', (e) => {
+        const hit = e.target.closest('.rescue-char');
+        if (!hit || !rescueTarget) return;
+        const id = rescueTarget;
+        closeRescue();
+        net.down(false, id).catch((err) => console.info('[net] 救援上报失败', err?.message));
+      });
+
+      net.subscribe((ev) => {
+        if (ev.type === 'state') {
+          renderPlayers(ev.room);
+          syncPeers(ev.room);
+          // 队友已经自己起身 / 离开房间：救援窗收掉
+          const othersNow = (ev.room?.players ?? []).filter((p) => p.id !== net.playerId);
+          if (rescueTarget && !othersNow.some((p) => p.id === rescueTarget && p.down)) closeRescue();
+          // 刷新恢复：房间已经在打了，就别停在开始页、也别把题掉了（用户 m06181 的「刷新 bug」）
+          if (ev.room?.phase === 'playing') {
+            const roomMode = ev.room.mode || 'coop';
+            if (roomMode === 'story' || roomMode === 'map') {
+              // 情景对话 / 地图辨析：进画面并把同步快照回放一遍，刷新不丢情景和题目
+              const kind = roomMode;
+              const closed = kind === 'story'
+                ? (!storyScreen || storyScreen.hidden)
+                : (!mapScreen || mapScreen.hidden);
+              if (kind === 'story') {
+                if (closed) openStory();
+                setMapNetText('');
+                showStoryNetBadge();
+              } else {
+                if (closed) openMap().then(() => setMapNetText(''));
+                else setMapNetText('');
+              }
+              const snap = ev.room.sync?.[kind];
+              if (snap) {
+                if (kind === 'story') applyStorySync(snap, false);
+                else applyMapSync(snap, false);
+              }
+            } else {
+              if (!started) enterGame();
+              const target = ev.room.targetWord;
+              if (target && app.getWord?.() !== target) app.setWordByCn?.(target);
+            }
+          }
+        } else if (ev.type === 'move') {
+          syncPeers(net.room);
+        } else if (ev.type === 'start') {
+          closeOnline();
+          const roomMode = net.room?.mode || 'coop';
+          if (roomMode === 'story') {
+            openStory();
+            showStoryNetBadge();
+          } else if (roomMode === 'map') {
+            openMap().then(() => setMapNetText(''));
+          } else {
+            if (!started) enterGame();
+            if (ev.targetWord) app.setWordByCn?.(ev.targetWord);
+          }
+        } else if (ev.type === 'sync') {
+          if (ev.kind === 'story') applyStorySync(ev.payload, true);
+          else if (ev.kind === 'map') applyMapSync(ev.payload, true);
+        } else if (ev.type === 'hit') {
+          // 扣血只认服务器裁定的结果，本地不自己算
+          app.applyRemoteHit?.({ bossHp: ev.bossHp, redCleared: ev.redCleared });
+          // 换词（用户 m09577）：2 人局两人都念对才换，3~4 人局凑够两人就换
+          if (ev.nextWord) app.applyRemoteWord?.(ev.nextWord);
+        } else if (ev.type === 'down') {
+          if (ev.playerId === net.playerId) {
+            // 自己被队友救起：服务器确认后满血继续
+            if (!ev.down) { closeRescue(); app.reviveSelf?.(); }
+          } else if (ev.down) {
+            openRescue({ id: ev.playerId, name: ev.name });
+          } else if (rescueTarget === ev.playerId) {
+            closeRescue();
+          }
+        }
+      });
+
+
+      const startScreen = document.getElementById('startScreen');
+      const startBtn = document.getElementById('startBtn');
+      const startOnlineEntryBtn = document.getElementById('startOnlineEntryBtn');
+      const onlineModes = document.getElementById('onlineModes');
+      const startDevHint = document.getElementById('startDevHint');
+      const startModes = document.getElementById('startModes');
+      const modeRandomBtn = document.getElementById('modeRandomBtn');
+      const startSettingsBtn = document.getElementById('startSettingsBtn');
+      const startSettingsOverlay = document.getElementById('startSettingsOverlay');
+      const startSettingsBody = document.getElementById('startSettingsBody');
+      const startSettingsClose = document.getElementById('startSettingsClose');
+      const settingsForm = document.getElementById('settingsForm');
+      const difficultyOverlay = document.getElementById('difficultyOverlay');
+      const difficultyList = document.getElementById('difficultyList');
+      const modeRandomBtnEl = document.getElementById('modeRandomBtn');
+
+      /**
+       * 设置浮层：直接把侧栏那张表单搬进来用，关闭时搬回原位。
+       * 不复制 DOM 是有意的 —— 复制会撞 id、也会让两份表单的状态分叉。
+       */
+      let settingsHome = null;
+      const openStartSettings = () => {
+        if (!settingsForm || !startSettingsBody) return;
+        if (!settingsHome) settingsHome = { parent: settingsForm.parentNode, next: settingsForm.nextSibling };
+        startSettingsBody.appendChild(settingsForm);
+        if (startSettingsOverlay) startSettingsOverlay.hidden = false;
+        settingsForm.querySelector('input, select')?.focus?.();
+      };
+      const closeStartSettings = () => {
+        if (settingsHome && settingsForm) settingsHome.parent.insertBefore(settingsForm, settingsHome.next);
+        if (startSettingsOverlay) startSettingsOverlay.hidden = true;
+      };
+
+      /**
+       * 难度弹窗：列出 HSK 2.0 的六个等级。
+       * 词数与示例直接取自 vocabPool()，和游戏里真正会出的候选词同源 ——
+       * 弹窗上写 300 个词，游戏里就真的能出这 300 个。
+       * （用户 m09414：HSK 3.0 词库已删，不再有体系切换）
+       */
+      /**
+       * 每个等级挑 4 个「代表性实词」当示例。
+       * 不能直接 pool.slice(0, 4)：词库在级别内按拼音排序，开头全是
+       * 「啊 / 吧 / 哦 / 嘿 / 嘛」这类语气词，看起来像分错了级（用户 m10177）。
+       * 这份表是人工挑的常用实词；下面按词库校验，词库更新后缺失的会自动补。
+       */
+      const SAMPLE_WORDS = {
+        1: ['老师', '学生', '朋友', '医院'],
+        2: ['时间', '房间', '机场', '帮助'],
+        3: ['银行', '环境', '历史', '决定'],
+        4: ['经济', '计划', '空气', '提供'],
+        5: ['资料', '领导', '制度', '系统'],
+        6: ['局面', '宗旨', '宪法', '普及']
+      };
+      const pickSamples = (pool, level, n = 4) => {
+        const words = new Set(pool.map((v) => v.cn));
+        const picked = (SAMPLE_WORDS[level] ?? []).filter((w) => words.has(w));
+        if (picked.length < n) {
+          for (const v of pool) {
+            if (picked.length >= n) break;
+            const cn = String(v.cn ?? '');
+            if (cn.length < 2 || picked.includes(cn)) continue;
+            if (/^[啊吧呢吗嘛哦嘿嗨嗯啦哇呀唉喂哎噢喔咯喽呗]+$/.test(cn)) continue;
+            picked.push(cn);
+          }
+        }
+        return picked.slice(0, n);
+      };
+
+      const buildDifficultyList = () => {
+        if (!difficultyList) return;
+        const sys = (HSK_SYSTEMS ?? [])[0];
+        if (!sys) return;
+        const items = (sys.levels ?? []).map((lv) => {
+          const pool = vocabPool({ system: sys.id, level: lv.level });
+          const sample = pickSamples(pool, lv.level).join(' · ');
+          return '<button type="button" class="difficulty-item" data-hsk="' + lv.level + '">'
+            + '<span class="difficulty-name">' + lv.label + '</span>'
+            + '<span class="difficulty-meta">' + pool.length + ' 个词 · ' + sample
+            + (pool.length > 4 ? ' …' : '') + '</span>'
+            + '</button>';
+        });
+        const all = vocabPool({ system: sys.id }).length;
+        items.push('<button type="button" class="difficulty-item" data-hsk="0">'
+          + '<span class="difficulty-name">不限等级</span>'
+          + '<span class="difficulty-meta">' + sys.label + ' 全部 ' + all + ' 个词，由易到难</span>'
+          + '</button>');
+        difficultyList.innerHTML = items.join('');
+      };
+      const openDifficulty = () => {
+        if (!difficultyOverlay) { enterGame(); return; }   // 结构缺失时别把入口锁死
+        buildDifficultyList();                            // 每次打开都重算，词库改了不会显示旧数字
+        difficultyOverlay.hidden = false;
+        difficultyList?.querySelector('.difficulty-item')?.focus?.();
+      };
+      const closeDifficulty = () => {
+        if (difficultyOverlay) difficultyOverlay.hidden = true;
+        modeRandomBtnEl?.focus?.();
+      };
+
+
+      // 记住「已经进过游戏」的标记：刷新后直接回到游戏，不退回开始页（用户 m04151）。
+      // 后续新模式/玩法只要都走 enterGame()，就自动沿用这套行为。
+      const STARTED_KEY = 'tone-boss-started';
+      const MODE_KEY = 'tone-boss-mode';
+      const GUIDED_KEY = 'tone-boss-guided-word';
+
+      /** 刷新后恢复上次的模式：定向模式连锁定的词一起带回来，
+          否则刷新一下就从定向模式掉回随机模式（用户 m05685）。 */
+      function restoreRun() {
+        let mode = '';
+        let word = '';
+        try {
+          mode = sessionStorage.getItem(MODE_KEY) || '';
+          word = sessionStorage.getItem(GUIDED_KEY) || '';
+        } catch { /* 隐私模式 */ }
+        if (mode !== 'guided') return;
+        app.setGuidedMode?.(true);
+        if (word) app.setGuidedWord?.(word);
+      }
+
+      /** 真正回到开始页：清掉本局标记与模式，再重载 */
+      const backToStart = async () => {
+        try {
+          sessionStorage.removeItem(STARTED_KEY);
+          sessionStorage.removeItem(MODE_KEY);
+          sessionStorage.removeItem(GUIDED_KEY);
+        } catch { /* ignore */ }
+        // 必须真的退出房间：否则重载后 SSE 恢复看到房间还在打，
+        // 会按「刷新恢复」把它又自动带进游戏，开始页永远回不去。
+        try { await net.leave(); } catch { /* 房间可能已经没了 */ }
+        selfSeeded = false;
+        // 回到开始页 = 退出这一局：摘钩子、切回横版、清掉队友小人与救援窗
+        closeRescue();
+        app.setOnlineHook?.(null);
+        app.resetLayout?.();
+        location.reload();
+      };
+      // 识别方式（用户 m09708）：别人点链接进来时先问一次用哪种方式听，
+      // 选过就记住，之后可以在「设置」里改。
+      const asrOverlay = document.getElementById('asrOverlay');
+      const asrChoices = document.getElementById('asrChoices');
+      const asrConfirm = document.getElementById('asrConfirm');
+      const asrNote = document.getElementById('asrNote');
+      const ASR_NOTES = {
+        online: '浏览器会问一次麦克风权限，点允许就行。Safari 和微信内置浏览器大概率不支持，建议用 Chrome 或 Edge。',
+        offline: '要下载约 40MB 模型，浏览器解包很慢（十几分钟）；只有断网或明确不想联网识别时才选。确认后会直接开始加载。',
+        manual: '不开麦克风。念不出来时在页面底部输入框打拼音（如 ma3）或汉字，回车提交。'
+      };
+      let asrPick = 'online';
+      const paintAsr = () => {
+        if (!asrChoices) return;
+        asrChoices.querySelectorAll('.asr-choice').forEach((el) => {
+          el.classList.toggle('is-on', el.dataset.choice === asrPick);
+        });
+        if (asrNote) asrNote.textContent = ASR_NOTES[asrPick] || '';
+      };
+      const openAsrSetup = () => {
+        if (!asrOverlay) return;
+        asrPick = app.getAsrChoice?.() || 'online';
+        paintAsr();
+        asrOverlay.hidden = false;
+        asrConfirm?.focus?.();
+      };
+      const closeAsrSetup = () => { if (asrOverlay) asrOverlay.hidden = true; };
+      const maybeAskAsr = () => {
+        if (!asrOverlay) return;
+        if (app.getAsrChoice?.()) return;                        // 选过了不再问
+        if (app.hasLocalAsr?.()) return;                         // 本机已经在跑本地识别服务，不用问
+        if (/[?&]autostart=1/.test(location.search)) return;     // 冒烟脚本不要被弹窗挡住
+        setTimeout(openAsrSetup, 350);
+      };
+      asrChoices?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.asr-choice');
+        if (!btn) return;
+        asrPick = btn.dataset.choice || 'online';
+        paintAsr();
+      });
+      asrConfirm?.addEventListener('click', () => {
+        const picked = app.setAsrChoice?.(asrPick) ?? asrPick;
+        closeAsrSetup();
+        // 选了离线模型：直接把加载按钮点掉，省得玩家再去找顶栏那个按钮
+        if (picked === 'offline') setTimeout(() => document.getElementById('loadVoskBtn')?.click(), 250);
+      });
+      asrOverlay?.addEventListener('click', (e) => { if (e.target === asrOverlay) closeAsrSetup(); });
+
+      /** 首次进入游戏：启动循环、收起开始页。重复调用无副作用。 */
+      enterGame = () => {
+        if (startSettingsOverlay && !startSettingsOverlay.hidden) closeStartSettings();
+        if (startScreen) startScreen.hidden = true;
+        document.body.classList.remove('at-start-screen');
+        // 用 sessionStorage：刷新保留，关掉标签页后重开又回到开始页（localStorage 会让它永远消失）
+      try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* 隐私模式下忽略 */ }
+        if (started) return;
+        started = true;
+        app.start();
+        restoreRun();
+        maybeAskAsr();
+      };
+
+      // ?autostart=1 给自动化冒烟用；带 STARTED_KEY 说明上次已经进过游戏，
+      // 刷新后继续留在游戏里。
+      const resumed = (() => { try { return sessionStorage.getItem(STARTED_KEY) === '1'; } catch { return false; } })();
+      if (/[?&]autostart=1/.test(location.search) || resumed) {
+        enterGame();
+      } else {
+        startScreen.hidden = false;
+        document.body.classList.add('at-start-screen');
+      }
+
+      // 开始页的按钮绑定放在入口判断之外：刷新恢复（直接进游戏）时进的是上面的
+      // 分支，如果绑定只写在 else 里，这些按钮就整体哑掉 —— 从顶栏「开始页」
+      // 或调试里触发时会点不动（联机建房、情景对话都走这里）。
+      {
+        // 二级菜单的开关（用户 m10961）：按钮不隐藏，菜单在按钮正下方展开；
+        // 再点一次收起，两套菜单互斥 —— 否则开始页会同时摞着五张卡片。
+        const setExpanded = (btn, on) => {
+          if (!btn) return;
+          btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+          btn.classList.toggle('is-open', on);
+        };
+        const closeStartMenus = () => {
+          if (startModes) startModes.hidden = true;
+          if (onlineModes) onlineModes.hidden = true;
+          setExpanded(startBtn, false);
+          setExpanded(startOnlineEntryBtn, false);
+          if (startDevHint) { startDevHint.hidden = true; startDevHint.textContent = ''; }
+        };
+        // 「开始游戏」：展开「随机模式 / 定向模式」；真正进游戏的是随机模式（用户 m04114）。
+        const revealModes = () => {
+          if (!startModes || !modeRandomBtn) { enterGame(); return; }   // 结构缺失时直接开，别把入口锁死
+          const willOpen = startModes.hidden;
+          closeStartMenus();
+          if (!willOpen) return;     // 已经是展开状态：这一下算收起
+          startModes.hidden = false;
+          setExpanded(startBtn, true);
+          modeRandomBtn.focus?.({ preventScroll: true });
+        };
+        // 休闲玩法：展开「多人攻坚 / 情景对话 / 地图辨析」（用户 m06712；m07969 改名，m08246 定为「休闲玩法」）
+        const revealOnlineModes = () => {
+          if (!onlineModes) { openOnline(); return; }   // 结构缺失时退回旧行为
+          const willOpen = onlineModes.hidden;
+          closeStartMenus();
+          if (!willOpen) return;
+          onlineModes.hidden = false;
+          setExpanded(startOnlineEntryBtn, true);
+          document.getElementById('onlineCoopBtn')?.focus?.({ preventScroll: true });
+        };
+        const showDevHint = (name) => {
+          if (!startDevHint) return;
+          startDevHint.hidden = false;
+          startDevHint.textContent = name + '还在开发中 —— 先在「多人攻坚」里练着。';
+        };
+        buildDifficultyList();
+        startBtn?.addEventListener('click', () => revealModes());
+        startOnlineEntryBtn?.addEventListener('click', () => revealOnlineModes());
+        // 多人攻坚：进刚才的大厅（建房/填码），房间满了由房主开局
+        document.getElementById('onlineCoopBtn')?.addEventListener('click', () => openOnline());
+        /* 单人 / 联机选择（用户 m08001）：打开情景对话或地图辨析时先问一句，
+         免得玩家为了联机去猜「哪个按钮才是地图的联机入口」。 */
+      let playModePending = 'story';
+      const playModeOverlay = document.getElementById('playModeOverlay');
+      const requestPlayMode = (kind) => {
+        playModePending = kind === 'map' ? 'map' : 'story';
+        // 已经在房间里（比如中途关掉画面又回来）就直接回去，别让人再选一遍
+        if (net.isOnline && net.room) {
+          if (playModePending === 'map') openMap(); else openStory();
+          return;
+        }
+        if (!playModeOverlay) {
+          if (playModePending === 'map') openMap(); else openStory();
+          return;
+        }
+        const titleEl = document.getElementById('playModeTitle');
+        const subEl = document.getElementById('playModeSub');
+        if (titleEl) {
+          titleEl.textContent = playModePending === 'map'
+            ? '找国家：一个人还是和朋友一起？'
+            : '练对话：一个人还是和朋友一起？';
+        }
+        if (subEl) {
+          subEl.textContent = playModePending === 'map'
+            ? '联机时两个人看同一句提示、同一张地图；谁先答对一起进下一题。'
+            : '联机时共用同一个情景和进度，谁念成都算一起往前。';
+        }
+        playModeOverlay.hidden = false;
+        document.getElementById('playModeSolo')?.focus?.({ preventScroll: true });
+      };
+      const closePlayMode = () => { if (playModeOverlay) playModeOverlay.hidden = true; };
+      document.getElementById('playModeSolo')?.addEventListener('click', () => {
+        const kind = playModePending;
+        closePlayMode();
+        if (kind === 'map') openMap(); else openStory();
+      });
+      document.getElementById('playModeOnline')?.addEventListener('click', () => {
+        const kind = playModePending;
+        closePlayMode();
+        openOnline(kind === 'map' ? 'map' : 'story');
+      });
+      document.getElementById('playModeCancel')?.addEventListener('click', closePlayMode);
+      document.getElementById('onlineStoryBtn')?.addEventListener('click', () => requestPlayMode('story'));
+        document.getElementById('onlineMapBtn')?.addEventListener('click', () => { requestPlayMode('map'); });
+        // 随机模式 → 先选 HSK 难度，选完才真正进游戏（用户 m04183）
+        modeRandomBtn?.addEventListener('click', () => {
+        app.setGuidedMode?.(false);   // 从定向模式回随机模式：释放上次锁定的词
+        openDifficulty();
+      });
+        difficultyList?.addEventListener('click', (e) => {
+          const btn = e.target.closest?.('.difficulty-item');
+          if (!btn) return;
+          const level = Number(btn.dataset.hsk) || 0;
+          closeDifficulty();
+          try { app.setHskLevel?.(level); } catch { /* 老版本没有这个方法也不影响开局 */ }
+          enterGame();
+        });
+        document.getElementById('difficultyBack')?.addEventListener('click', closeDifficulty);
+      // 定向模式：直接进游戏页，词卡位置换成搜索框（用户 m05522）
+      document.getElementById('startGuidedBtn')?.addEventListener('click', () => {
+        app.setGuidedMode?.(true);
+        enterGame();
+      });
+        // 联机大厅由「休闲玩法 → 多人攻坚」进入（用户 m06712）。
+        startSettingsBtn?.addEventListener('click', openStartSettings);
+        startSettingsClose?.addEventListener('click', () => {
+          closeStartSettings();
+          startSettingsBtn?.focus?.();
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && startSettingsOverlay && !startSettingsOverlay.hidden) {
+            closeStartSettings();
+            return;
+          }
+          if (e.key === 'Escape' && difficultyOverlay && !difficultyOverlay.hidden) {
+            closeDifficulty();
+            return;
+          }
+          // 键盘兜底：万一鼠标点不动（扩展注入的透明层挡住之类），回车/空格也能开始
+          const overlayOpen = (startSettingsOverlay && !startSettingsOverlay.hidden)
+            || (difficultyOverlay && !difficultyOverlay.hidden);
+          // 二级菜单展开时，回车交给当前聚焦的那张卡片自己处理，别越过选择直接开局
+          const menuOpen = (onlineModes && !onlineModes.hidden) || (startModes && !startModes.hidden);
+          if (!overlayOpen && !menuOpen && startScreen && !startScreen.hidden
+              && (e.code === 'Enter' || e.code === 'Space')) {
+            e.preventDefault();
+            revealModes();   // 第一下回车只展开「随机 / 定向」，选中交给卡片
+          }
+        });
+        // 键盘用户不用先按 Tab：打开就能直接回车开始（已经在游戏里就别抢焦点）
+        if (startScreen && !startScreen.hidden) setTimeout(() => startBtn?.focus?.(), 0);
+      }
+
+      // 刷新后如果还在房间里，把 SSE 接回去（房间在服务器内存里，进程重启就没了）。
+      // 先挂钩子再 resume：要按联机竖版继续，而不是先画一帧横版。
+      if (net.isOnline) {
+        installOnlineHook();
+        net.resume();
+      }
+
+      // 「回到开始页」两种进入路径都要能点（正常进入 / 刷新恢复）
+      document.getElementById('homeBtn')?.addEventListener('click', backToStart);
+    } catch (err) {
+      console.error('[ToneBoss] 启动失败', err);
+      showBootError('启动失败', `
+        <p>游戏没能初始化。这通常说明 <code>index.html</code> 与
+          <code>src/</code> 下的文件版本不匹配（例如只更新了其中一部分）。</p>
+        <pre>${String(err && err.stack ? err.stack : err).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</pre>
+        <p class="muted">先试试硬刷新（Ctrl+F5）。如果仍然失败，请把上面这段报错原文反馈出来。</p>
+      `);
+      window.__TONE_BOSS_BOOT_ERROR__ = String(err && err.stack ? err.stack : err);
+    }
+  }
+</script>
+</body>
+</html>
