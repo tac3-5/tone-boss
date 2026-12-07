@@ -279,7 +279,7 @@
   <!-- 联机大厅：建房 / 输房间码加入 / 房内玩家列表（用户 m05844） -->
   <div class="overlay" id="onlineOverlay" hidden>
     <div class="overlay-card online-card" role="dialog" aria-modal="true" aria-labelledby="onlineTitle">
-      <div class="step">联机 · 同一个 WiFi</div>
+      <div class="step">联机 · 同一网络或跨网络</div>
       <h2 id="onlineTitle">一起打 Boss</h2>
 
       <div id="onlineEntry">
@@ -287,7 +287,7 @@
           <input id="onlineName" type="text" maxlength="12" placeholder="阿伟" autocomplete="off" />
         </label>
         <label class="online-field">联机服务器
-          <input id="onlineBase" type="text" placeholder="留空自动选：本机用当前地址，线上用云端房间服务；跨电脑可填 http://192.168.1.5:8000" autocomplete="off" />
+          <input id="onlineBase" type="text" placeholder="留空自动选：本机用当前地址，线上用云端房间服务；局域网也可填 http://192.168.1.5:8000" autocomplete="off" />
         </label>
         <div class="btn-row">
           <button type="button" class="primary" id="onlineCreate">创建房间</button>
@@ -302,7 +302,7 @@
       <div id="onlineRoom" hidden>
         <div class="online-code">房间 <b id="onlineCodeText">----</b></div>
         <ul class="online-players" id="onlinePlayers"></ul>
-        <p class="online-tip" id="onlineTip">把房间码发给朋友，在同一个 WiFi 下打开本页就能加入。</p>
+        <p class="online-tip" id="onlineTip">把房间码发给朋友，打开同一个网址、输入房间码就能加入。</p>
         <div class="btn-row">
           <button type="button" class="primary" id="onlineStart" disabled>等其他人加入…</button>
           <button type="button" class="ghost" id="onlineLeave">离开房间</button>
@@ -2411,6 +2411,9 @@
           if (rescueTarget && !othersNow.some((p) => p.id === rescueTarget && p.down)) closeRescue();
           // 刷新恢复：房间已经在打了，就别停在开始页、也别把题掉了（用户 m06181 的「刷新 bug」）
           if (ev.room?.phase === 'playing') {
+            // 队友加入得比开局广播晚一步时，只会收到 state（不是 start），
+            // 大厅浮层得在这条路径上也关掉，否则人已经进游戏、浮层还盖着。
+            closeOnline();
             const roomMode = ev.room.mode || 'coop';
             if (roomMode === 'story' || roomMode === 'map') {
               // 情景对话 / 地图辨析：进画面并把同步快照回放一遍，刷新不丢情景和题目
