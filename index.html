@@ -163,6 +163,15 @@
         <button type="button" class="story-buddy-btn is-on" data-person="xiaomei">小美</button>
         <button type="button" class="story-buddy-btn" data-person="awei">阿伟</button>
       </div>
+      <!-- 台词难度（用户 m11340）：同一情景有三档台词，默认跟设置里的 HSK 等级走 -->
+      <label class="story-level" title="台词难度：按 HSK 等级换一档台词">
+        <span class="story-level-label">台词</span>
+        <select id="storyLevelSel" aria-label="台词难度">
+          <option value="easy">HSK 1–2</option>
+          <option value="std">HSK 3–4</option>
+          <option value="hard">HSK 5–6</option>
+        </select>
+      </label>
     </div>
     <div class="story-status">
       <span class="story-scene" id="storySceneName">还没选情景</span>
@@ -771,185 +780,9 @@
          和一个可搜索的日常情景下拉。选情景后，对方先说第一句。 */
       // 每个情景是一段完整的多轮对话。turns 里 [who, text]：
       // who = 'them' 对方说，'me' 我照着念。左侧台词本会把它们全列出来。
-      const STORY_SCENES = [
-        { name: '在咖啡店点单', partner: '店员', icon: '☕', art: 'assets/story/coffee.png', turns: [
-          ['them', '欢迎光临，喝点什么？'],
-          ['me', '一杯美式，谢谢。'],
-          ['them', '冰的还是热的？'],
-          ['me', '冰的，少冰。'],
-          ['them', '现在喝还是带走？'],
-          ['me', '带走，谢谢。'],
-          ['them', '要加糖吗？'],
-          ['me', '不用，就这样。'],
-          ['them', '好的，一杯冰美式，马上就好。'],
-        ] },
-        { name: '在餐厅点菜', partner: '服务员', icon: '🍜', art: 'assets/story/restaurant.png', turns: [
-          ['them', '几位？现在点菜吗？'],
-          ['me', '两位，现在就点。'],
-          ['them', '想吃点什么？'],
-          ['me', '一份宫保鸡丁。'],
-          ['them', '要辣吗？'],
-          ['me', '微辣就好。'],
-          ['them', '主食吃什么？'],
-          ['me', '两碗米饭，谢谢。'],
-          ['them', '好嘞，稍等一会儿。'],
-        ] },
-        { name: '超市结账', partner: '收银员', icon: '🛒', art: 'assets/story/supermarket.png', turns: [
-          ['them', '有会员卡吗？'],
-          ['me', '没有，谢谢。'],
-          ['them', '袋子要吗？'],
-          ['me', '要一个，谢谢。'],
-          ['them', '一共四十二块。'],
-          ['me', '可以扫码吗？'],
-          ['them', '可以，扫这里。'],
-          ['me', '好了，谢谢。'],
-          ['them', '收好小票，欢迎再来。'],
-        ] },
-        { name: '向路人问路', partner: '路人', icon: '🧭', art: 'assets/story/street.png', turns: [
-          ['them', '你在找什么地方？'],
-          ['me', '地铁站。'],
-          ['them', '坐几号线？'],
-          ['me', '二号线。'],
-          ['them', '往前走两个路口。'],
-          ['me', '然后呢？'],
-          ['them', '然后右转就到了。'],
-          ['me', '好的，谢谢您。'],
-          ['them', '不客气，路上小心。'],
-        ] },
-        { name: '坐地铁换乘', partner: '站务员', icon: '🚇', art: 'assets/story/metro.png', turns: [
-          ['them', '你要去哪一站？'],
-          ['me', '人民广场。'],
-          ['them', '你从哪边过来？'],
-          ['me', '从火车站过来。'],
-          ['them', '那要换一次线。'],
-          ['me', '换几号线？'],
-          ['them', '坐 1 号线，再换 2 号线。'],
-          ['me', '明白了，谢谢。'],
-          ['them', '站台在下面，慢走。'],
-        ] },
-        { name: '医院挂号', partner: '挂号员', icon: '🏥', art: 'assets/story/hospital.png', turns: [
-          ['them', '挂哪个科？'],
-          ['me', '内科，谢谢。'],
-          ['them', '怎么了？'],
-          ['me', '我有点发烧。'],
-          ['them', '发烧几天了？'],
-          ['me', '两天了。'],
-          ['them', '带医保卡了吗？'],
-          ['me', '带了，在这里。'],
-          ['them', '内科在三楼，先量个体温。'],
-        ] },
-        { name: '药店买药', partner: '药师', icon: '💊', art: 'assets/story/pharmacy.png', turns: [
-          ['them', '哪里不舒服？'],
-          ['me', '嗓子疼。'],
-          ['them', '疼几天了？'],
-          ['me', '两天。'],
-          ['them', '有没有吃过这种药？'],
-          ['me', '吃过，没有过敏。'],
-          ['them', '一天两次，饭后吃。'],
-          ['me', '好的，谢谢。'],
-          ['them', '多喝水，别吃辣的。'],
-        ] },
-        { name: '租房看房', partner: '房东', icon: '🏠', art: 'assets/story/rent.png', turns: [
-          ['them', '你想租多大的房子？'],
-          ['me', '一室一厅。'],
-          ['them', '预算多少？'],
-          ['me', '三千左右。'],
-          ['them', '什么时候能入住？'],
-          ['me', '下个月。'],
-          ['them', '我这儿有套离地铁近的。'],
-          ['me', '可以看看吗？'],
-          ['them', '可以，我带你去。'],
-        ] },
-        { name: '理发店剪发', partner: '理发师', icon: '💇', art: 'assets/story/hair.png', turns: [
-          ['them', '想怎么剪？'],
-          ['me', '短一点，谢谢。'],
-          ['them', '两边推掉吗？'],
-          ['me', '推掉。'],
-          ['them', '上面留多长？'],
-          ['me', '留两指。'],
-          ['them', '要洗头吗？'],
-          ['me', '不用，只剪。'],
-          ['them', '好，两边推短，上面留一点。'],
-        ] },
-        { name: '面试自我介绍', partner: '面试官', icon: '💼', art: 'assets/story/interview.png', turns: [
-          ['them', '先做个自我介绍吧。'],
-          ['me', '您好，我叫小林。'],
-          ['them', '以前做什么工作？'],
-          ['me', '做过两年运营。'],
-          ['them', '为什么想换工作？'],
-          ['me', '想试试新的项目。'],
-          ['them', '你觉得自己最大的优点是什么？'],
-          ['me', '学得快，也不怕麻烦。'],
-          ['them', '好，我们下周通知你。'],
-        ] },
-        { name: '酒店入住', partner: '前台', icon: '🏨', art: 'assets/story/hotel.png', turns: [
-          ['them', '有预订吗？'],
-          ['me', '有，一间大床房。'],
-          ['them', '住几晚？'],
-          ['me', '两晚。'],
-          ['them', '需要早餐吗？'],
-          ['me', '要一份。'],
-          ['them', '身份证带了吗？'],
-          ['me', '带了，给您。'],
-          ['them', '房卡给您，房间在 1208。'],
-        ] },
-        { name: '寄快递', partner: '快递员', icon: '📦', art: 'assets/story/courier.png', turns: [
-          ['them', '寄到哪儿？'],
-          ['me', '寄到杭州。'],
-          ['them', '寄什么？'],
-          ['me', '一本书。'],
-          ['them', '要保价吗？'],
-          ['me', '不用。'],
-          ['them', '运费十二块。'],
-          ['me', '好的，扫码。'],
-          ['them', '单号发你手机上。'],
-        ] },
-        { name: '打电话约朋友', partner: '朋友', icon: '🍻', art: 'assets/story/friend.png', turns: [
-          ['them', '喂，周末有空吗？'],
-          ['me', '有啊，怎么了？'],
-          ['them', '想一起吃饭吗？'],
-          ['me', '好啊。'],
-          ['them', '先吃饭，再看电影？'],
-          ['me', '好，先吃饭吧。'],
-          ['them', '那六点，老地方见。'],
-          ['me', '好，六点见。'],
-          ['them', '别忘了带伞，可能下雨。'],
-        ] },
-        { name: '健身房办卡', partner: '会籍顾问', icon: '🏋️', art: 'assets/story/gym.png', turns: [
-          ['them', '想练器械还是上团课？'],
-          ['me', '先看看环境。'],
-          ['them', '一周能来几次？'],
-          ['me', '三次左右。'],
-          ['them', '晚上来还是白天来？'],
-          ['me', '晚上。'],
-          ['them', '办三个月的卡最划算。'],
-          ['me', '多少钱？'],
-          ['them', '我带你转一圈再说。'],
-        ] },
-        { name: '机场接人', partner: '接机的人', icon: '✈️', art: 'assets/story/airport.png', turns: [
-          ['them', '航班到了吗？'],
-          ['me', '刚落地。'],
-          ['them', '我在 3 号出口等你。'],
-          ['me', '好，我马上出来。'],
-          ['them', '你穿什么颜色的衣服？'],
-          ['me', '黑色外套。'],
-          ['them', '我举着牌子。'],
-          ['me', '看到你了。'],
-          ['them', '这边，我帮你拿行李。'],
-        ] },
-        { name: '商店退换货', partner: '店员', icon: '↩️', art: 'assets/story/return.png', turns: [
-          ['them', '有什么问题吗？'],
-          ['me', '这件衣服小了。'],
-          ['them', '想换大一号吗？'],
-          ['me', '对，可以换吗？'],
-          ['them', '小票还在吗？'],
-          ['me', '在，给您。'],
-          ['them', '穿过没有？'],
-          ['me', '只试过一次。'],
-          ['them', '同款有大一号的，我给您拿。'],
-        ] }
-      ];
-      const storyScreen = document.getElementById('storyScreen');
+      // 情景台词按 HSK 等级分三档（用户 m11340）：数据在 src/story/scenes.js。
+      // easy = HSK 1–2、turns = 3–4、hard = 5–6；选中情景时按当前等级取一档。
+      const { STORY_SCENES, storyLevelKey, storyTurns } = await import('./src/story/scenes.js?v=20261207-1900');      const storyScreen = document.getElementById('storyScreen');
       const storySearch = document.getElementById('storySearch');
       const storyToggle = document.getElementById('storyToggle');
       const storyDropdown = document.getElementById('storyDropdown');
@@ -968,6 +801,7 @@
       const storyPickMore = document.getElementById('storyPickMore');
       const storyScriptList = document.getElementById('storyScriptList');
       const storyScriptProgress = document.getElementById('storyScriptProgress');
+      const storyLevelSel = document.getElementById('storyLevelSel');
       const storySelf = document.getElementById('storySelf');
       const lookBtn = document.getElementById('lookBtn');
       const lookOverlay = document.getElementById('lookOverlay');
@@ -975,6 +809,10 @@
       const lookGrid = document.getElementById('lookGrid');
       const lookStarsEl = document.getElementById('lookStars');
       let storyMatches = STORY_SCENES.slice();
+      // 当前用哪一档台词，以及玩家这次进画面有没有自己切过
+      let storyLevel = storyLevelKey(loadSettings().hskLevel);
+      let storyLevelTouched = false;
+      let storySceneBase = null;   // 当前情景在 STORY_SCENES 里的原始条目（storyScene 是加了 turns 的副本）
       let storyActiveIndex = -1;
 
       /* ── 情景对话的玩法（用户 m06916：不要对抗性，偏娱乐）──
@@ -1595,15 +1433,41 @@
         if (!net.isOnline || !storyScene) return;
         if (storyApplyingSync) return;
         net.sync?.('story', {
-          sceneIndex: STORY_SCENES.indexOf(storyScene),
+          sceneIndex: STORY_SCENES.indexOf(storySceneBase || storyScene),
           done: Math.max(0, Number(done) || 0),
           by: readName()
         });
       };
 
+      const STORY_LEVEL_NAME = { easy: 'HSK 1–2', std: 'HSK 3–4', hard: 'HSK 5–6' };
+      const renderStoryLevel = () => {
+        if (storyLevelSel) storyLevelSel.value = storyLevel;
+      };
+      /**
+       * 换一档台词（用户 m11340）。
+       * 只改本地：联机时档位各调各的，不广播出去，免得互相把进度重置。
+       */
+      const setStoryLevel = (key) => {
+        const next = ['easy', 'std', 'hard'].includes(key) ? key : 'std';
+        if (next === storyLevel) return;
+        storyLevel = next;
+        storyLevelTouched = true;
+        renderStoryLevel();
+        if (!storySceneBase) { storySay('台词难度换成 ' + (STORY_LEVEL_NAME[next] || '') + '，选个情景开始练。'); return; }
+        storyScene = { ...storySceneBase, turns: storyTurns(storySceneBase, storyLevel) };
+        storyDone = 0;
+        storyMissStreak = 0;
+        renderStoryTurn();
+        renderStoryScript();
+        if (storyRepeat) storyRepeat.hidden = true;
+        if (storyPickMore) storyPickMore.hidden = true;
+        storySay('台词换成 ' + (STORY_LEVEL_NAME[next] || '') + ' 这一档，从头开始念。');
+      };
       const pickStory = (scene) => {
         if (!scene) return;
-        storyScene = scene;
+        storySceneBase = scene;
+        // 用副本而不是改原对象：同一情景在不同档位下台词不同，联机还要靠原条目定位
+        storyScene = { ...scene, turns: storyTurns(scene, storyLevel) };
         storyDone = 0;
         storyMissStreak = 0;
         if (storySearch) storySearch.value = scene.name;
@@ -1624,6 +1488,9 @@
         if (!storyScreen) return;
         storyScreen.hidden = false;
         if (storySearch) storySearch.value = '';
+        // 没手动切过就跟着设置里的 HSK 等级走（随机模式选的那个等级）
+        if (!storyLevelTouched) storyLevel = storyLevelKey(loadSettings().hskLevel);
+        renderStoryLevel();
         renderStoryStars();
         renderStoryScript();
         renderLookGrid();
@@ -1641,6 +1508,7 @@
       const closeStory = () => {
         closeStoryDropdown();
         if (storyScreen) storyScreen.hidden = true;
+        storyLevelTouched = false;   // 下次进来重新跟设置走
         try { storyVoice?.stop(); } catch { /* ignore */ }
       };
 
@@ -1665,7 +1533,7 @@
         if (!scene) return;
         storyApplyingSync = true;
         try {
-          if (storyScene !== scene) pickStory(scene);
+          if (storySceneBase !== scene) pickStory(scene);
           const total = meIndexesOf(scene).length;
           const done = Math.min(Math.max(0, Number(payload.done) || 0), total);
           if (done !== storyDone) {
@@ -1698,6 +1566,7 @@
         storySay('再念一次 —— 这次说慢一点也行。');
         ensureStoryVoice();
       });
+      storyLevelSel?.addEventListener('change', (e) => setStoryLevel(e.target.value));
       storyPickMore?.addEventListener('click', () => {
         storySay('换一个情景吧。');
         renderStoryList('');

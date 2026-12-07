@@ -722,6 +722,24 @@ code { background: #0e0b12; padding: 1px 5px; border-radius: 4px; font-size: 12p
   border-color: var(--gold);
   font-weight: 600;
 }
+/* 台词难度（用户 m11340）：和陪练并排，一个下拉就换整档台词 */
+.story-level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.story-level-label { font-size: 12px; color: var(--muted); }
+.story-level select {
+  padding: 6px 8px;
+  border: 1px solid #4a3a5c;
+  border-radius: 8px;
+  background: #241d2e;
+  color: var(--cream);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.story-level select:hover { border-color: var(--gold); }
 .story-picker { position: relative; flex: 1; min-width: 0; }
 .story-picker input {
   width: 100%;
