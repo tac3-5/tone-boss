@@ -134,7 +134,7 @@
     <div class="overlay-card playmode-card" role="dialog" aria-modal="true" aria-labelledby="playModeTitle">
       <div class="step" id="playModeStep">先选怎么玩</div>
       <h2 id="playModeTitle">一个人，还是和朋友一起？</h2>
-      <p class="playmode-sub" id="playModeSub">两个人也行，四个人也行 —— 联机要连同一个 WiFi。</p>
+      <p class="playmode-sub" id="playModeSub">两个人也行，四个人也行 —— 同一个房间就能一起玩。</p>
       <div class="playmode-actions">
         <button type="button" class="primary" id="playModeSolo">单人玩</button>
         <button type="button" class="play-mode-ghost" id="playModeOnline">和朋友一起</button>
@@ -759,7 +759,7 @@
             tip: '把房间码发给朋友：他打开本页 →「休闲玩法 → 地图辨析」→ 和朋友一起，输码进来就行。'
           };
         }
-        return { title: '一起打 Boss', tip: '把房间码发给朋友，在同一个 WiFi 下打开本页就能加入。' };
+        return { title: '一起打 Boss', tip: '把房间码发给朋友，打开同一个网址、输入房间码就能加入。' };
       };
       const openOnline = (mode = 'coop') => {
         onlineMode = ['coop', 'story', 'map'].includes(mode) ? mode : 'coop';
