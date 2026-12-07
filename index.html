@@ -287,7 +287,7 @@
           <input id="onlineName" type="text" maxlength="12" placeholder="阿伟" autocomplete="off" />
         </label>
         <label class="online-field">联机服务器
-          <input id="onlineBase" type="text" placeholder="留空就用当前地址；跨电脑填 http://192.168.1.5:8000" autocomplete="off" />
+          <input id="onlineBase" type="text" placeholder="留空自动选：本机用当前地址，线上用云端房间服务；跨电脑可填 http://192.168.1.5:8000" autocomplete="off" />
         </label>
         <div class="btn-row">
           <button type="button" class="primary" id="onlineCreate">创建房间</button>
@@ -646,7 +646,7 @@
       let selfSeeded = false;
 
       // 只传「谁念对了哪个词」，音频与识别都在各自电脑上。
-      const { createNet } = await import('./src/net.js?v=20261125-2130');
+      const { createNet } = await import('./src/net.js?v=20261207-1845');
       const net = createNet({
         baseUrl: (() => { try { return sessionStorage.getItem('tone-boss-net-base') || ''; } catch { return ''; } })(),
         log: (msg, data) => { try { console.info('[net]', msg, data ?? ''); } catch { /* ignore */ } }

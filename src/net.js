@@ -1,15 +1,37 @@
 /**
- * 联机客户端：房间 + SSE。
+ * 联机客户端：房间 + 实时通道。
  *
- * 为什么只有这么一点代码：
- *   · 音频不出本机，识别在本地跑，这里只负责「我念对了」这一句；
- *   · 判定全在服务器，客户端不做任何扣血计算，只按服务器广播刷 UI；
- *   · 用 EventSource 而不是 WebSocket —— 断线重连是浏览器自带的。
+ * 两种传输，按服务地址自动选：
+ *   · 本机 dev-server（地址留空）→ EventSource（SSE）：自带断线重连，Node 端好实现；
+ *   · 远端 Cloudflare Worker（有 http(s) 地址）→ WebSocket：Durable Object 推荐的做法，
+ *     也不用在 Worker 里维持长 SSE 流。
+ *
+ * 判定全在服务器，这里只负责「发动作」和「收广播刷状态」。
  */
 
 const STORE_ROOM = 'tone-boss-room';
 const STORE_PLAYER = 'tone-boss-player';
 const STORE_BASE = 'tone-boss-net-base';
+
+/**
+ * 线上（GitHub Pages）没有后端，地址留空时要自动指到 Worker。
+ * 部署完 `wrangler deploy` 会打印真实地址，把它填在这里。
+ */
+export const PUBLIC_BASE = 'https://tone-boss-rooms.tufutac.workers.dev';
+
+function isLocalHost(host) {
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' || host === '';
+}
+
+/** 地址怎么定：用户填的 > 本机同源 > 线上 Worker。 */
+export function resolveBase(raw) {
+  const given = String(raw ?? '').trim().replace(/\/+$/, '');
+  if (given) return given;
+  let host = '';
+  try { host = location.hostname; } catch { host = ''; }
+  if (isLocalHost(host)) return '';
+  return PUBLIC_BASE;
+}
 
 function readStore(key) {
   try { return sessionStorage.getItem(key); } catch { return null; }
@@ -24,7 +46,7 @@ function writeStore(key, value) {
 
 export function createNet({ baseUrl = '', log = () => {} } = {}) {
   const state = {
-    base: String(baseUrl || '').replace(/\/+$/, ''),
+    base: resolveBase(baseUrl || readStore(STORE_BASE) || ''),
     roomId: readStore(STORE_ROOM) || '',
     playerId: readStore(STORE_PLAYER) || '',
     room: null,
@@ -32,6 +54,10 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
     lastError: ''
   };
   let es = null;
+  let ws = null;
+  let retryTimer = 0;
+  let retryDelay = 1200;
+  let closedByUs = false;
   const listeners = new Set();
 
   function emit(event) {
@@ -50,11 +76,18 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {})
     });
+    const raw = await res.text();
     let data = {};
-    try { data = await res.json(); } catch { /* 空响应 */ }
+    try { data = raw ? JSON.parse(raw) : {}; } catch { /* 非 JSON：多半是网关的挑战页或错误页 */ }
     if (!res.ok) {
-      const err = new Error(data?.message || ('请求失败：HTTP ' + res.status));
-      err.code = data?.error || 'http_' + res.status;
+      // workers.dev 偶发会被 Cloudflare 的 Bot 防护挡住，返回一整页 HTML 而不是 JSON。
+      // 这时候直接抛「HTTP 403」用户看不懂，得说清楚是可以换地址解决的。
+      const blocked = res.status === 403 || res.status === 503 || /Just a moment|cf_chl/i.test(raw);
+      const message = blocked
+        ? '云端房间服务被网关拦截了（HTTP ' + res.status + '）。可以在下面的「房间服务地址」里填自己的服务地址，或先用本机 / 内网。'
+        : (data?.message || ('请求失败：HTTP ' + res.status));
+      const err = new Error(message);
+      err.code = data?.error || (blocked ? 'blocked' : 'http_' + res.status);
       throw err;
     }
     return data;
@@ -67,60 +100,119 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
     writeStore(STORE_PLAYER, state.playerId);
   }
 
-  function connect() {
-    disconnect();
-    if (!state.roomId || !state.playerId) return;
-    const src = new EventSource(endpoint('/api/room/' + state.roomId + '/events?player=' + encodeURIComponent(state.playerId)));
-    es = src;
-    src.addEventListener('open', () => { state.connected = true; emit({ type: 'connected' }); });
-    src.addEventListener('state', (ev) => {
-      const room = JSON.parse(ev.data);
-      applyRoom(room);
-      emit({ type: 'state', room });
-    });
-    src.addEventListener('start', (ev) => {
-      const data = JSON.parse(ev.data);
-      emit({ type: 'start', ...data });
-    });
-    src.addEventListener('hit', (ev) => {
-      const data = JSON.parse(ev.data);
-      emit({ type: 'hit', ...data });
-    });
-    src.addEventListener('down', (ev) => {
-      const data = JSON.parse(ev.data);
+  /** SSE 与 WebSocket 共用的事件处理：两边推的是同一套语义。 */
+  function handle(type, data) {
+    if (type === 'state') {
+      applyRoom(data);
+      emit({ type: 'state', room: data });
+      return;
+    }
+    if (type === 'start') { emit({ type: 'start', ...data }); return; }
+    if (type === 'hit') { emit({ type: 'hit', ...data }); return; }
+    if (type === 'over') { emit({ type: 'over', ...data }); return; }
+    if (type === 'ping') return;
+    if (type === 'down') {
       const p = state.room?.players?.find((x) => x.id === data.playerId);
       if (p) p.down = Boolean(data.down);
       emit({ type: 'down', ...data });
-    });
-    src.addEventListener('over', (ev) => {
-      const data = JSON.parse(ev.data);
-      emit({ type: 'over', ...data });
-    });
-    // 情景对话 / 地图辨析的联机同步：服务器把 payload 原样转给所有人，
-    // 顺手存进快照，后来的人在 state 事件里就能拿到 sync 这一块。
-    src.addEventListener('sync', (ev) => {
-      const data = JSON.parse(ev.data);
+      return;
+    }
+    if (type === 'sync') {
       if (state.room) {
         state.room.sync = { ...(state.room.sync || {}), [data.kind]: data.payload };
       }
       emit({ type: 'sync', ...data });
-    });
-    src.addEventListener('move', (ev) => {
-      const data = JSON.parse(ev.data);
-      // 直接把坐标补进本地快照，listener 拿 net.players 就能画队友。
+      return;
+    }
+    if (type === 'move') {
       const p = state.room?.players?.find((x) => x.id === data.playerId);
       if (p) { p.x = data.x; p.y = data.y; }
       emit({ type: 'move', ...data });
+    }
+  }
+
+  function scheduleReconnect() {
+    if (closedByUs || retryTimer) return;
+    if (!state.roomId || !state.playerId) return;
+    let hidden = false;
+    try { hidden = document.visibilityState === 'hidden'; } catch { hidden = false; }
+    if (hidden) return; // 页面在后台就先不重连，切回来时再连
+    retryTimer = setTimeout(() => {
+      retryTimer = 0;
+      retryDelay = Math.min(retryDelay * 1.6, 8000);
+      connect();
+    }, retryDelay);
+  }
+
+  function connectSse() {
+    const src = new EventSource(endpoint('/api/room/' + state.roomId + '/events?player=' + encodeURIComponent(state.playerId)));
+    es = src;
+    src.addEventListener('open', () => {
+      state.connected = true;
+      retryDelay = 1200;
+      emit({ type: 'connected' });
     });
+    for (const type of ['state', 'start', 'hit', 'down', 'over', 'sync', 'move']) {
+      src.addEventListener(type, (ev) => {
+        let data = {};
+        try { data = JSON.parse(ev.data); } catch { return; }
+        handle(type, data);
+      });
+    }
     src.addEventListener('error', () => {
       state.connected = false;
       emit({ type: 'disconnected' });
     });
   }
 
+  function connectWs() {
+    const wsUrl = state.base.replace(/^http/, 'ws') +
+      '/api/room/' + state.roomId + '/ws?player=' + encodeURIComponent(state.playerId);
+    let socket;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch (e) {
+      state.lastError = e?.message || 'WebSocket 建不起来';
+      scheduleReconnect();
+      return;
+    }
+    ws = socket;
+    socket.addEventListener('open', () => {
+      state.connected = true;
+      retryDelay = 1200;
+      emit({ type: 'connected' });
+    });
+    socket.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg && typeof msg.t === 'string') handle(msg.t, msg.d ?? {});
+    });
+    socket.addEventListener('close', () => {
+      state.connected = false;
+      if (ws === socket) ws = null;
+      emit({ type: 'disconnected' });
+      scheduleReconnect();
+    });
+    socket.addEventListener('error', () => {
+      state.lastError = 'WebSocket 连接出错';
+    });
+  }
+
+  function connect() {
+    disconnect();
+    closedByUs = false;
+    if (!state.roomId || !state.playerId) return;
+    if (state.base) connectWs();
+    else connectSse();
+  }
+
   function disconnect() {
+    closedByUs = true;
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = 0; }
     if (es) { try { es.close(); } catch { /* ignore */ } }
     es = null;
+    if (ws) { try { ws.close(); } catch { /* ignore */ } }
+    ws = null;
     state.connected = false;
   }
 
@@ -133,10 +225,11 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
     get players() { return state.room?.players ?? []; },
     get me() { return (state.room?.players ?? []).find((p) => p.id === state.playerId) ?? null; },
     get isHost() { return Boolean(state.room && state.room.hostId === state.playerId); },
+    get transport() { return state.base ? 'ws' : 'sse'; },
 
     setBase(url) {
-      state.base = String(url || '').replace(/\/+$/, '');
-      writeStore(STORE_BASE, state.base);
+      state.base = resolveBase(url);
+      writeStore(STORE_BASE, String(url || '').trim());
     },
 
     /** mode: 'coop'（一起打 Boss）| 'story'（情景对话）| 'map'（地图辨析） */
@@ -163,12 +256,9 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
     },
 
     async ready(on) { return post('/api/room/' + state.roomId + '/ready', { playerId: state.playerId, ready: Boolean(on) }); },
-    /**
-   * 房主开局。
-   * @param {string} targetWord 第一个字
-   * @param {string[]} [words]  换词池（服务器念对后从里面挑下一个字；不传就用兜底池）
-   */
-  async start(targetWord, words) { return post('/api/room/' + state.roomId + '/start', { playerId: state.playerId, targetWord, words }); },
+
+    /** 房主开局。words 是换词池（服务器念对后从里面挑下一个字）。 */
+    async start(targetWord, words) { return post('/api/room/' + state.roomId + '/start', { playerId: state.playerId, targetWord, words }); },
     async say(text, word) { return post('/api/room/' + state.roomId + '/say', { playerId: state.playerId, text, word }); },
 
     /** 倒地（on=true）/ 起身或被队友救起（on=false，传 target 表示救的是谁）。 */
@@ -176,10 +266,6 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
       return post('/api/room/' + state.roomId + '/down', { playerId: state.playerId, down: Boolean(on), target: target || '' });
     },
 
-    /**
-     * 同步情景对话 / 地图辨析的进度。kind 只能是 story / map。
-     * 这两个模式没有服务器裁定，谁都能写；房间里后来的人靠快照对齐。
-     */
     async sync(kind, payload) {
       if (!state.roomId || !state.playerId) return null;
       try {
@@ -209,7 +295,7 @@ export function createNet({ baseUrl = '', log = () => {} } = {}) {
       writeStore(STORE_PLAYER, '');
     },
 
-    /** 刷新页面后把 SSE 接回去（房间还在服务器内存里就继续用）。 */
+    /** 刷新页面后把通道接回去（房间还在服务器上就继续用）。 */
     resume() { connect(); },
 
     subscribe(fn) {
